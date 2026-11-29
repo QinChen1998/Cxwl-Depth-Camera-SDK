@@ -1,0 +1,6 @@
+__pycache__/
+app/vendor/
+app/.local/
+app/connection.json*
+app/tools/iic_h265_preview/payload/
+app/tools/iic_h265_preview/*.tar
