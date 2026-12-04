@@ -1,4 +1,4 @@
-"""Install a development runtime and build the seven customer examples for acceptance."""
+"""Install a development runtime and build the customer examples for acceptance."""
 
 import argparse
 import json
@@ -40,7 +40,7 @@ def install_dependencies(sdk, deps):
     (sdk / "runtime-components.json").write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
 
 
-def install_examples(stage, build, toolchain):
+def install_examples(stage, build, toolchain, qt_prefix):
     example = stage / "Example"
     for folder in ("common", "c", "cpp"):
         (example / folder).mkdir(parents=True, exist_ok=True)
@@ -50,7 +50,9 @@ def install_examples(stage, build, toolchain):
     shutil.copyfile(ROOT / "sdk/DepthSdkExample.c", example / "c/DepthSdkExample.c")
     shutil.copyfile(ROOT / "tools/linux/Examples.CMakeLists.txt", example / "CMakeLists.txt")
     shutil.copyfile(ROOT / "tools/sdk_package/Example.LICENSE", example / "LICENSE")
-    command = ["cmake", "-S", example, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"]
+    shutil.copytree(ROOT / "sdk/examples/RgbdOverlay", example / "cpp/RgbdOverlay")
+    command = ["cmake", "-S", example, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+               "-DCXWL_BUILD_RGBD_OVERLAY=ON", f"-DCMAKE_PREFIX_PATH={qt_prefix.resolve()}"]
     if toolchain:
         command.append(f"-DCMAKE_TOOLCHAIN_FILE={toolchain.resolve()}")
     subprocess.run(command, check=True)
@@ -69,7 +71,7 @@ def main():
     sdk = args.output / "SDK"
     subprocess.run(["cmake", "--install", args.build, "--prefix", sdk], check=True)
     install_dependencies(sdk, args.deps)
-    install_examples(args.output, args.examples_build, args.toolchain)
+    install_examples(args.output, args.examples_build, args.toolchain, args.deps / "qt-6.11.1")
     shutil.copytree(ROOT / "docs/sdk/schemas", args.output / "Doc/schemas")
     scripts = args.output / "Script"
     scripts.mkdir()

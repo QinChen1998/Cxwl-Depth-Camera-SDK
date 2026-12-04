@@ -33,7 +33,7 @@ $inputs = @{ BinaryDirectory = "$stage/desktop"; RuntimePayload = "$stage/payloa
 ./tools/package_depth_sdk.ps1 @inputs -OutputDirectory $trial -ExampleBuildDirectory "$work/examples-trial"
 ```
 
-打包脚本会从随包源码编译七个 C/C++ 示例和 Qt Viewer，并执行 SDK 自检和 ABI 回归。用一台相机和此次试制包的 DLL 完成单机实测。将 `$profilePath` 指向授权使用的临时登记副本。使用随包 PointCloud 和 CppQuickStart 样例核对 PLY、深度图和点数。
+打包脚本会从随包源码编译七个控制台示例、独立配准示例和 Qt Viewer，并执行 SDK 自检、参考点投影和 ABI 回归。用一台相机和此次试制包的 DLL 完成单机实测。将 `$profilePath` 指向授权使用的临时登记副本。使用随包 PointCloud 和 CppQuickStart 样例核对 PLY、深度图和点数。用 RgbdOverlay 的 `--save` 选项将一张带有效投影的 PNG 保存到验证目录。
 
 ```powershell
 python -B tools/validate_sdk_live_outputs.py --runtime "$trial/SDK/bin" --registry $profilePath --output "$work/camera" --all-modes --transitions --seconds 2
@@ -53,7 +53,7 @@ if ($LASTEXITCODE) { throw '成品内容检查失败' }
 
 ## Linux SDK 本地交付
 
-参照 [Linux SDK 接入说明](DEPTH_SDK_LINUX.md) 分别暂存 x64、ARM64 运行库和七个样例。每个架构独立完成 [离线及实机验收](TESTING.md#linux-x86-64-与-arm64) 后，再用原样运行目录生成对应的 `.tar.gz` 和 `.sha256`。
+参照 [Linux SDK 接入说明](DEPTH_SDK_LINUX.md) 分别暂存 x64、ARM64 运行库和八个样例。每个架构独立完成 [离线及实机验收](TESTING.md#linux-x86-64-与-arm64) 后，再用原样运行目录生成对应的 `.tar.gz` 和 `.sha256`。
 
 ```bash
 python3 -B tools/linux/package.py --arch x64 --stage "$stage" \

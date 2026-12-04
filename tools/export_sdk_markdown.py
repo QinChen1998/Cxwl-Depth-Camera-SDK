@@ -140,7 +140,7 @@ def generate(xml, output, root, platform="Windows x64", edition=None):
 
     for heading, file in [('最小采集示例', 'sdk/DepthSdkExample.c'), ('复制深度与测量质量', 'sdk/examples/DepthQuality.c')]:
         lines += ['', '## ' + heading, '', '包含目录为 `SDK/include` 和 `Example/common`，链接 CMake 目标 `CXWL::DepthSdk`。`sample_poll()` 每轮在所有者线程调用 `CxwlDepth_WaitForEvent`。', '', '```c', (root / file).read_text(encoding='utf-8').rstrip(), '```']
-    for page in ['terminology', 'data', 'specifications', 'json', 'errors', 'examples', 'build', 'usb', 'rgb_lsc']:
+    for page in ['terminology', 'data', 'registration', 'specifications', 'json', 'errors', 'examples', 'build', 'usb', 'rgb_lsc']:
         content = (root / f'docs/sdk/{page}.md').read_text(encoding='utf-8')
         # The combined manual nests each tutorial's sections under its page title.
         content = re.sub(r'^(#{2,5}) ', r'#\1 ', content, flags=re.M)
@@ -152,6 +152,7 @@ def generate(xml, output, root, platform="Windows x64", edition=None):
         content = content.replace('@ref sdk_rgb_lsc "双绿矫正网格"',
                                   '[双绿矫正网格](#sc3336-双绿矫正网格)')
         content = content.replace('@ref sdk_json "JSON 返回契约"', '[JSON 返回契约](#json-返回契约)')
+        content = content.replace('@ref sdk_registration', '[深度与彩色配准](#用内参和外参将-tof-深度配准到彩色图)')
         for target, title in [('sdk_usb', 'USB 登记、网络与凭据'), ('sdk_build', '构建、部署与 Qt 宿主'),
                               ('sdk_lifecycle', '选择连接方式')]:
             content = re.sub(r'@ref ' + target + r'\b', f'[{title}]({target}.html)', content)

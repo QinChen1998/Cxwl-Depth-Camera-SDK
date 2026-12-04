@@ -1,6 +1,6 @@
-# RGBD 深度相机 SDK v3.1.0 · USB 直连 {#sdk_home}
+# RGBD 深度相机 SDK v3.1.1 · USB 直连 {#sdk_home}
 
-Windows x64 C/C++ SDK，版本 3.1.0。应用通过同一会话获取 8×8、16×16 或 48×32 径向米制深度和 2304×1296 RGB8 视频。三种分辨率均提供普通和高精度档。
+Windows x64 C/C++ SDK，版本 3.1.1。应用通过同一会话获取 8×8、16×16 或 48×32 径向米制深度和 2304×1296 RGB8 视频。三种分辨率均提供普通和高精度档。
 
 本构建适用于预装 `1.0.0-preview.3-usb-direct` 设备服务并配备本机 F6 标定的相机。通过 USB 访问 `172.32.0.93:8943`。
 
@@ -27,6 +27,7 @@ C/C++ 使用同一个 DLL，调用方无需 Qt 开发环境。Qt Viewer 示例�
 - @ref sdk_lifecycle ：连接方式、停止与释放、线程、状态与错误处理。
 - @ref sdk_data ：数据格式、质量图、时间戳和坐标模型。@ref sdk_recorded_ply "读取录制的 PLY 文件" 包含文件头说明和 Python 示例。
 - @ref sdk_build ：目录、CMake、QtViewer 和运行部署。
+- @ref sdk_registration ：独立配准示例、标定参数、投影公式和预览方向。
 - @ref sdk_usb ：USB、板端材料与驱动。
 - @ref sdk_rgb_lsc "Windows 独立 RGB 校正工具"。
 - @ref DepthSdkVersion.h "DepthSdkVersion.h" 提供版本与 ABI 宏。

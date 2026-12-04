@@ -45,6 +45,13 @@ def validate(stage, output, arch):
     checks.append("elf-architecture-exports-dependencies")
 
     run("packaged-selftest", [examples / "bin/CxwlDepthSelfTest", "-Report", output / "selftest.json"])
+    run("rgbd-projection", [examples / "bin/CxwlDepthRgbdOverlay", "--project", "0,0,1"])
+    if (output / "rgbd-projection.log").read_text().strip() != "1256.623857 687.355004":
+        raise ValueError("Unexpected RGB pixel for the reference ToF point")
+    run("rgbd-off-axis", [examples / "bin/CxwlDepthRgbdOverlay", "--project", "0.23,-0.17,1.4"])
+    if (output / "rgbd-off-axis.log").read_text().strip() != "1138.499769 840.581535":
+        raise ValueError("Unexpected off-axis RGB pixel; check the rotation and reflection")
+    run("rgbd-behind-sensor", [examples / "bin/CxwlDepthRgbdOverlay", "--project", "0,0,-1"], success=False)
     selftest = json.loads((output / "selftest.json").read_text(encoding="utf-8"))
     if not selftest["passed"] or selftest["sdk_version"] != product["sdk_version"] or selftest["abi_version"] != product["abi_version"]:
         raise ValueError("SDK self-test did not match the current product")

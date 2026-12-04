@@ -12,6 +12,7 @@ C 和 C++ 链接同一份 CxwlDepthSdk.lib、加载同一个 DLL，无需分别�
 | CxwlDepthThreadedCapture | 无 | 工作线程创建、轮询、关闭；消费线程只读副本；最新帧覆盖队列 |
 | CxwlDepthSelfTest | `[-v] [-Report file.json]` | 离线检查公开导出、版本、六档能力和点云接口，并可输出诊断 JSON |
 | CxwlDepthViewer | 无 | Qt Widgets 完整参考程序，SDK 调用集中在 demo/DepthSdkClient.cpp |
+| CxwlDepthRgbdOverlay | `--save overlay.png` 或 `--project 0,0,1` | 独立配准示例。把同帧 ToF XYZ 投到 SDK 原始彩色图，Windows 无参数时显示实时窗口。见 @ref sdk_registration 。 |
 
 ## 推荐运行顺序
 

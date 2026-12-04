@@ -21,6 +21,7 @@ New-Item -ItemType Directory -Path $out | Out-Null
 | `CxwlDepthCppQuickStart.exe` | 无 | DLL 版本、拥有数据的深度副本尺寸和同帧板端点数。 [C++ 源码](cpp/QuickStart/CppQuickStart.cpp) |
 | `CxwlDepthThreadedCapture.exe` | 无 | 工作线程拥有 SDK 会话，消费线程读取并输出已复制的深度帧。 [C++ 源码](cpp/ThreadedCapture/ThreadedCapture.cpp) |
 | `CxwlDepthViewer.exe` | 无 | 深度、视频和点云窗口，状态栏可复制诊断。 [Viewer 操作与构建](QtViewer/README.md) |
+| `CxwlDepthRgbdOverlay.exe` | 无参数实时预览，`--save overlay.png` 保存，`--project 0,0,1` 离线验算 | 将有效 ToF 点叠加到原生 RGB。 [投影源码](cpp/RgbdOverlay/Registration.cpp) · [参数与使用说明](../Doc/api/Chinese/sdk_registration.html) |
 
 ## 在两台相机中选择目标
 
