@@ -1,0 +1,26 @@
+find_package(Qt6 6.11.1 REQUIRED COMPONENTS Gui)
+add_executable(CxwlDepthRgbdOverlay main.cpp Capture.cpp Registration.cpp Calibration.cpp)
+target_compile_features(CxwlDepthRgbdOverlay PRIVATE cxx_std_17)
+target_include_directories(CxwlDepthRgbdOverlay PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../common")
+target_link_libraries(CxwlDepthRgbdOverlay PRIVATE CXWL::DepthSdk Qt6::Gui)
+qt_add_resources(CxwlDepthRgbdOverlay calibration PREFIX "/rgbd" BASE parameters FILES parameters/tof_to_rgb.json)
+
+if(WIN32)
+    find_package(Qt6 6.11.1 REQUIRED COMPONENTS Widgets)
+    target_sources(CxwlDepthRgbdOverlay PRIVATE Preview.cpp)
+    target_link_libraries(CxwlDepthRgbdOverlay PRIVATE Qt6::Widgets)
+    target_compile_definitions(CxwlDepthRgbdOverlay PRIVATE NOMINMAX)
+    target_compile_options(CxwlDepthRgbdOverlay PRIVATE /utf-8 /Zc:__cplusplus)
+    qt_add_resources(CxwlDepthRgbdOverlay translation PREFIX "/rgbd" FILES zh_CN.qm)
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/overlay.rc"
+        CONTENT "#define CXWL_BINARY_NAME \"CxwlDepthRgbdOverlay.exe\"\n#define CXWL_BINARY_TYPE VFT_APP\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/../../common/ProductVersion.rc\"\n")
+    target_sources(CxwlDepthRgbdOverlay PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/overlay.rc")
+    set_target_properties(CxwlDepthRgbdOverlay PROPERTIES WIN32_EXECUTABLE ON
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/FULL")
+    cxwl_deploy_runtime(CxwlDepthRgbdOverlay PROFILE FULL)
+else()
+    target_link_options(CxwlDepthRgbdOverlay PRIVATE "LINKER:-rpath-link,$<TARGET_FILE_DIR:CXWL::DepthSdk>/cxwl")
+    set_target_properties(CxwlDepthRgbdOverlay PROPERTIES
+        INSTALL_RPATH "$ORIGIN/../../SDK/lib;$ORIGIN/../../SDK/lib/cxwl")
+    install(TARGETS CxwlDepthRgbdOverlay RUNTIME DESTINATION bin)
+endif()

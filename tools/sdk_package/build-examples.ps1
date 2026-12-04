@@ -3,6 +3,7 @@ param(
     [ValidateSet('Release','Debug')][string]$Configuration = 'Release',
     [string]$CMake = '',
     [switch]$WithViewer,
+    [switch]$WithRgbdOverlay,
     [string]$QtRoot = '',
     [switch]$RunOfflineTests
 )
@@ -28,10 +29,12 @@ if (-not $CMake) {
 }
 if (-not (Test-Path -LiteralPath $CMake -PathType Leaf)) { throw 'Install CMake 3.21+ or pass -CMake.' }
 $configure = @('-S', (Join-Path $package 'Example'), '-B', $build, '-G', 'Visual Studio 17 2022', '-A', 'x64', '-DCMAKE_SYSTEM_VERSION=10.0.22621.0')
-if ($WithViewer) {
-    if (-not $QtRoot) { throw '-WithViewer requires -QtRoot pointing to Qt 6.11.1 MSVC x64.' }
-    $configure += @('-DCXWL_BUILD_QT_VIEWER=ON', "-DCMAKE_PREFIX_PATH=$QtRoot")
-} else { $configure += '-DCXWL_BUILD_QT_VIEWER=OFF' }
+$configure += "-DCXWL_BUILD_QT_VIEWER=$([int]$WithViewer.IsPresent)"
+$configure += "-DCXWL_BUILD_RGBD_OVERLAY=$([int]$WithRgbdOverlay.IsPresent)"
+if ($WithViewer -or $WithRgbdOverlay) {
+    if (-not $QtRoot) { throw 'Qt examples require -QtRoot pointing to Qt 6.11.1 MSVC x64.' }
+    $configure += "-DCMAKE_PREFIX_PATH=$QtRoot"
+}
 $commands = @()
 function Invoke-Checked([string[]]$Arguments) {
     & $CMake @Arguments
@@ -59,12 +62,23 @@ if ($RunOfflineTests) {
         if (!$selfTest.passed -or $selfTest.sdk_version -ne $manifest.sdk_version -or $selfTest.abi_version -ne $manifest.abi_version) {
             throw 'Offline self-test report differs from sdk-manifest.json.'
         }
+        if ($WithRgbdOverlay) {
+            $overlayExe = Join-Path $build "bin/FULL/$Configuration/CxwlDepthRgbdOverlay.exe"
+            $references = [ordered]@{'0,0,1'='1256.623857 687.355004'; '0.23,-0.17,1.4'='1138.499769 840.581535'}
+            foreach ($point in $references.Keys) {
+                $pixel = & $overlayExe --project $point | Out-String
+                if ($LASTEXITCODE -ne 0 -or $pixel.Trim() -ne $references[$point]) {
+                    throw "RGB / ToF reference projection failed for $point ($pixel)"
+                }
+                $commands += @{ program = $overlayExe; arguments = @('--project', $point); exit_code = 0 }
+            }
+        }
         $offlinePassed = $true
     } finally { Pop-Location; $env:RV_TEST_OFFLINE_ONLY = $previousOffline }
 }
 $report = [ordered]@{
     sdk_version = $manifest.sdk_version
-    configuration = $Configuration; viewer_built = $WithViewer.IsPresent
+    configuration = $Configuration; viewer_built = $WithViewer.IsPresent; rgbd_overlay_built = $WithRgbdOverlay.IsPresent
     commands = $commands; offline_tests_requested = $RunOfflineTests.IsPresent
     offline_tests_passed = $offlinePassed; hardware_connected_for_validation = $false
 }

@@ -29,7 +29,7 @@ $manifest = [ordered]@{
     channel = 'windows-usb-direct-preview'
     device_service = '1.0.0-preview.3-usb-direct'
     usb_camera_ipv4 = '172.32.0.93'
-    package_revision = 4
+    package_revision = 5
 }
 
 $sdkBinaries = @('CxwlDepthSdk.dll', 'CxwlDepthSdkExample.exe')
@@ -89,6 +89,7 @@ foreach ($pair in @(@('cpp/QuickStart','CppQuickStart.cpp'),@('cpp/ThreadedCaptu
     Copy-Item -LiteralPath (Join-Path $project ('sdk/examples/' + $pair[1])) -Destination $destination
 }
 Copy-Item -LiteralPath (Join-Path $template 'Example.LICENSE') -Destination (Join-Path $exampleRoot 'LICENSE')
+Copy-Item -LiteralPath (Join-Path $project 'sdk/examples/RgbdOverlay') -Destination (Join-Path $exampleRoot 'cpp/RgbdOverlay') -Recurse
 Copy-Item -LiteralPath (Join-Path $template 'Example.README.md') -Destination (Join-Path $exampleRoot 'README.md')
 
 Copy-Item -LiteralPath (Join-Path $template 'Examples.CMakeLists.txt') -Destination (Join-Path $exampleRoot 'CMakeLists.txt')
@@ -170,14 +171,16 @@ if (!(Test-Path -LiteralPath $cmakeExecutable)) { $cmakeExecutable = (Get-Comman
 $sampleBuild = if ($ExampleBuildDirectory) { [IO.Path]::GetFullPath($ExampleBuildDirectory) }
     else { Join-Path $project ('x64/validation/sdk-samples-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff')) }
 $manifest | ConvertTo-Json | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
-& (Join-Path $script 'build-examples.ps1') -BuildDirectory $sampleBuild -CMake $cmakeExecutable -WithViewer -QtRoot $QtRoot -RunOfflineTests
+& (Join-Path $script 'build-examples.ps1') -BuildDirectory $sampleBuild -CMake $cmakeExecutable -WithViewer -WithRgbdOverlay -QtRoot $QtRoot -RunOfflineTests
 # The CI staging directory is used only to build and run these consumer examples.
 if ($ValidateExamplesOnly) { return }
 foreach ($name in 'QuickStart','Quality','DeviceManagement','PointCloud','CppQuickStart','ThreadedCapture','SelfTest') {
     $profile = if ($name -eq 'SelfTest') { 'MINIMAL' } else { 'STANDARD' }
     Copy-Item -LiteralPath (Join-Path $sampleBuild "bin/$profile/Release/CxwlDepth$name.exe") -Destination $bin -Force
 }
-Copy-Item -LiteralPath (Join-Path $sampleBuild 'bin/FULL/Release/CxwlDepthViewer.exe') -Destination $bin -Force
+foreach ($gui in 'CxwlDepthViewer.exe', 'CxwlDepthRgbdOverlay.exe') {
+    Copy-Item -LiteralPath (Join-Path $sampleBuild "bin/FULL/Release/$gui") -Destination $bin -Force
+}
 & python (Join-Path $script 'generate_runtime_components.py') --check
 if ($LASTEXITCODE) { throw 'Cannot reproduce both runtime component manifests.' }
 $exampleReport = Get-Content -LiteralPath (Join-Path $sampleBuild 'build-examples.json') -Raw | ConvertFrom-Json -AsHashtable
@@ -263,9 +266,9 @@ if (Test-Path -LiteralPath $livePath -PathType Leaf) {
     tested_windows_version = [Environment]::OSVersion.Version.ToString()
     compiler = 'Visual Studio 2022 v143 x64'
     configuration = 'Release'
-    examples_built = @('QuickStart','Quality','DeviceManagement','PointCloud','CppQuickStart','ThreadedCapture','SelfTest')
+    examples_built = @('QuickStart','Quality','DeviceManagement','PointCloud','CppQuickStart','ThreadedCapture','SelfTest','RgbdOverlay')
     viewer_built_from_packaged_sources = $true
-    reproduce = 'powershell -File Script/build-examples.ps1 -BuildDirectory ../cxwl-build -WithViewer -QtRoot $env:CXWL_QT_ROOT -RunOfflineTests'
+    reproduce = 'powershell -File Script/build-examples.ps1 -BuildDirectory ../cxwl-build -WithViewer -WithRgbdOverlay -QtRoot $env:CXWL_QT_ROOT -RunOfflineTests'
     build_commands = 'Doc/example-build-validation.json'
     public_exports = $expected.Count
     evidence = [ordered]@{

@@ -17,6 +17,7 @@
 | SDK/cmake | 版本化 find_package 和导入目标 CXWL::DepthSdk |
 | Example/c、Example/cpp、Example/common | C/C++ 示例及共享诊断函数 |
 | Example/QtViewer | MIT 许可的完整 Qt Widgets 示例源码 |
+| Example/cpp/RgbdOverlay | 独立配准示例及两份标定参数 JSON |
 | Example/bin | 可直接双击的启动器，共用 SDK/bin |
 | Doc/api/Chinese | HTML、唯一完整 Markdown API、JSON schemas |
 | Script | 示例构建、USB 诊断、严格校验和部署清单生成 |
@@ -36,6 +37,10 @@ cmake --build ../cxwl-build --config Release
 MSVC 项目必须使用 UTF-8 源码选项；CMake 导入目标自动传递 /utf-8。C 使用 DepthSdk.h；C++ 可直接用同一接口或 DepthSdk.hpp，不需要另一套 DLL。CMake 3.21+ 的部署脚本逐文件 copy_if_different，避免反复重写未变运行库。
 
 七个示例也可通过 `powershell -File Script/build-examples.ps1 -BuildDirectory ../cxwl-build -RunOfflineTests` 构建并自检。自检输出目录为 `bin/MINIMAL/Release`，采集示例为 `bin/STANDARD/Release`。构建目录放在包外可保持严格清单检查通过。
+
+## 独立配准示例
+
+配准示例可单独构建。使用 `Script/build-examples.ps1 -WithRgbdOverlay -QtRoot <Qt目录>`，或在 CMake 配置中传入 `-DCXWL_BUILD_RGBD_OVERLAY=ON` 和 Qt 前缀。Windows 可执行文件位于 `bin/FULL/Release`。运行方式见 @ref sdk_registration 。
 
 ## QtViewer
 

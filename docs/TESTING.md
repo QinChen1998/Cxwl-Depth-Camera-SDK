@@ -28,6 +28,8 @@ python -B tools/validate_sdk_live_outputs.py --development-runtime --runtime x64
 
 实测检查视频、深度、同帧质量图、板端 XYZ、PLY 字节、六档切换和释放。校正工具可用 `--check --serial <序列号> --device-store <档案>` 只读查询。可选双机检查在两个独立进程中分别选择各自登记的相机。
 
+配准示例的离线基准为原生 ToF 点 `(0, 0, 1) m` 投到 RGB 像素 `(1256.623857, 687.355004)`。Windows、Linux x64 和 ARM64 分别运行其随包二进制，用 `--save` 实测 2304×1296 PNG、有效投影点数和退出码。Linux 的 `validate_live.sh` 将点数及样例二进制 SHA-256 写入 `samples.json`。
+
 ## Linux x86-64 与 ARM64
 
 按 [Linux 接入说明](DEPTH_SDK_LINUX.md) 为两架构分别构建并安装一份待验运行目录。`ctest` 检查 C++ 封装与 Linux 主机授权文件的重开、权限和符号链接拒绝。`board_stream_freshness` 使用本地 TCP 回包验证深度迟到后的取帧顺序，检查重复帧不会再次触发回调、倒退的序号或时间戳会触发错误。使用对应架构的 Ubuntu 22.04 用户空间运行以下命令。离线入口需要 Python 3、支持 Draft 2020-12 的 jsonschema、C/C++ 编译器、CMake、pkg-config 和 binutils。CI 在独立 Python 环境中使用 jsonschema 4.26.0。

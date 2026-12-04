@@ -1,6 +1,6 @@
 # CXWL Depth Camera SDK API 参考
 
-SDK v3.1.0 (3.1.0) / ABI v3 · Windows x64 C/C++ · Windows USB 直连 · 1.0.0-preview.3-usb-direct。46 个公开函数。
+SDK v3.1.1 (3.1.1) / ABI v3 · Windows x64 C/C++ · Windows USB 直连 · 1.0.0-preview.3-usb-direct。46 个公开函数。
 
 相关的数值、配置和函数指针见 [枚举值](#枚举值)、[宏定义](#宏定义)和[回调类型](#回调类型)。
 
@@ -1266,15 +1266,15 @@ SDK 的语义版本、ABI 版本和编译时间。
 | `CXWL_DEPTH_CALL` | `__cdecl` | 指定 SDK 函数和回调的调用约定。定义回调函数时，将此宏放在函数名之前，例如 void CXWL_DEPTH_CALL on_event(...)。 |
 | `CXWL_DEPTH_WIDTH` | `48u` | ToF 深度图的宽度，单位为像素。也用于标称射线和点云的网格列数。 |
 | `CXWL_DEPTH_HEIGHT` | `32u` | ToF 深度图的高度，单位为像素。也用于标称射线和点云的网格行数。 |
-| `CXWL_DEPTH_VERSION` | `"3.1.0"` | SDK 语义版本字符串。 |
+| `CXWL_DEPTH_VERSION` | `"3.1.1"` | SDK 语义版本字符串。 |
 | `CXWL_DEPTH_VERSION_MAJOR` | `3` | SDK 主版本号。 |
 | `CXWL_DEPTH_VERSION_MINOR` | `1` | SDK 次版本号。 |
-| `CXWL_DEPTH_VERSION_PATCH` | `0` | SDK 修订版本号。 |
+| `CXWL_DEPTH_VERSION_PATCH` | `1` | SDK 修订版本号。 |
 | `CXWL_DEPTH_ABI_VERSION` | `3u` | 当前 C 接口的 ABI 版本。首次创建句柄前与 CxwlDepth_AbiVersion() 比较。 |
-| `CXWL_DEPTH_FILE_VERSION` | `3,1,0,0` |  |
-| `CXWL_DEPTH_FILE_VERSION_STRING` | `"3.1.0.0"` |  |
+| `CXWL_DEPTH_FILE_VERSION` | `3,1,1,0` |  |
+| `CXWL_DEPTH_FILE_VERSION_STRING` | `"3.1.1.0"` |  |
 | `CXWL_DEPTH_PRODUCT_NAME` | `"RGBD 深度相机"` |  |
-| `CXWL_DEPTH_RELEASE_DATE` | `"2026-11-27"` |  |
+| `CXWL_DEPTH_RELEASE_DATE` | `"2026-12-04"` |  |
 | `CXWL_DEPTH_COPYRIGHT` | `"Copyright (C) 2026 RGBD Depth Camera SDK authors"` |  |
 
 ## 回调类型
@@ -1584,11 +1584,73 @@ for path in sorted(Path(".").glob("frame-*.ply")):
 
 ### 深度与 RGB 的对齐条件
 
-SDK 从相机接收 ToF 坐标系的 XYZ。将点云投到 RGB 像素还需要与当前图像几何匹配的 RGB 内参、畸变参数和 ToF 到 RGB 的外参，由应用另行标定。两路序号独立，时间戳属于不同的时钟域。近似配对可在同一主机单调时钟记录两路回调到达时间，并评估传输与解码延迟；需要曝光时刻对齐时须另有同步依据。
+SDK 从相机接收 ToF 坐标系的 XYZ。随包的独立配准示例提供普通 48×32 与原生 RGB 配套的内参、畸变参数和 ToF 到 RGB 的外参，同格式的自有标定也可加载。见 [深度与彩色配准](#用内参和外参将-tof-深度配准到彩色图) 。
+
+两路序号独立，时间戳属于不同的时钟域。近似配对可在同一主机单调时钟记录两路回调到达时间，并评估传输与解码延迟。需要曝光时刻对齐时须另有同步依据。
 
 设备信息来自选中档案，profile_ready 表示设备档案的连接准备状态。实时连接状态通过 GetSessionStatus 查询。
 
 质量图示例见[复制深度与测量质量](#复制深度与测量质量)。
+
+## 用内参和外参将 ToF 深度配准到彩色图
+
+独立 C++ 示例 `CxwlDepthRgbdOverlay` 把每个有效 ToF 测距点投到 SDK 原始 RGB8 图像，在对应像素画一个绿点。随包参考参数适用于同一光学及装配规格的 SC3336 与 TMF8829、普通 48×32 深度和 2304×1296 彩色输出。装配角度、镜头或图像裁切发生变化时，应复核配准精度。
+
+### 运行示例
+
+先用设备管理示例登记并选中相机，关闭占用采集的程序。在 Windows 包根目录双击 `Example/bin/CxwlDepthRgbdOverlay.exe`，左侧显示 SDK 原始彩色图，可勾选叠加绿点。右侧单独显示 ToF 深度。Linux x86-64、ARM64 可在无桌面环境下直接保存一张配准图。
+
+| 用途 | 在 SDK 包根目录执行 |
+|---|---|
+| Windows 保存叠加图 | `./Example/bin/CxwlDepthRgbdOverlay.exe --save overlay.png` |
+| Linux 保存叠加图 | `./Example/bin/CxwlDepthRgbdOverlay --save overlay.png` |
+| 离线验算一个点 | 在相应程序后加 `--project 0,0,1`，结果为 `1256.623857 687.355004`，单位为 RGB 像素 |
+
+三个平台的 `--save` 都会将带 ToF 投影点的原分辨率彩色图写成 PNG。示例收到第一对有效帧后，给视频解码器留出 3 秒启动时间，再保存当前的叠加图并退出。程序默认使用编译时内置的参考参数。使用同格式的自有标定时，在任一模式后加 `--calibration my_tof_to_rgb.json`。
+
+### 选择对应的参数
+
+两份 JSON 随源码位于 `Example/cpp/RgbdOverlay/parameters/`。
+
+| 文件或字段 | 坐标系与用途 |
+|---|---|
+| `rgb_intrinsics.json` | SDK 原生 RGB 像素模型。单独处理原始 RGB、做镜头去畸变时读取其中的 `K` 和 `D`。 |
+| `tof_to_rgb.json` 中的 R 和 t_m | 将原生 ToF XYZ 变换到右手 RGB 光学坐标。矩阵按行存储，点为列向量，平移单位为米。 |
+| `rgb_optical_model` 中的 K 和 D | 与上述外参配套的右手光学内参和五个畸变系数。投影时两者都从该对象取。 |
+| `rgb_optical_model.model_pixels_to_sdk_pixels` | 将光学模型像素变换为 SDK RGB8 原始像素的矩阵 H。 |
+
+本组参数使用 8×11 内角点、格长 40 mm 的棋盘板标定。复测时，在近、远距离和不同画面位置采集多个倾角。用 RGB 角点拟合镜头模型，在同一姿态的 ToF 点云中框选板面内部，通过两坐标系中的板面求解 R 和 t。预留独立姿态检验误差。本次 10 个姿态用于拟合，3 个用于验证，验证中最差的 RGB 重投影 RMS 为 0.319 像素，ToF 点到板面 RMS 为 4.62 mm。这些数值描述本次参考标定。
+
+### 从同帧 XYZ 得到彩色像素
+
+1. 以 `CXWL_DEPTH_BOARD` 接入已登记相机，通过 `CxwlDepth_SubscribeEx` 接收帧。在深度回调中调用 `CxwlDepth_GetFramePointCloud` 取同一帧 48×32 的 XYZ。按行跨度读取，跳过无效掩码、非有限测距和非正深度。SDK 深度图记录沿射线的径向距离，点云提供投影所需的三个米制坐标。
+
+2. 用外参将 ToF 点变换到 RGB 光学系。保留位于相机前方的点，将其除以光学轴深度得到归一化坐标。
+
+3. 应用五参数畸变、内参和像素变换 H。式中的 `fx, fy, cx, cy` 来自光学 `K`，畸变系数顺序为 `k1, k2, p1, p2, k3`。
+
+```text
+[X, Y, Z] = R * P_tof + t_m
+x = X / Z,  y = Y / Z                         (Z > 0)
+r2 = x*x + y*y
+s = 1 + k1*r2 + k2*r2*r2 + k3*r2*r2*r2
+xd = x*s + 2*p1*x*y + p2*(r2 + 2*x*x)
+yd = y*s + p1*(r2 + 2*y*y) + 2*p2*x*y
+u_opt = fx*xd + cx,  v_opt = fy*yd + cy
+[u, v, 1] = H * [u_opt, v_opt, 1]
+```
+
+4. 保留 `0 <= u < 2304`、`0 <= v < 1296` 的点，在原始 RGB 图上绘制。若要生成带单位的稀疏深度图，在目标像素记录 RGB 光学系的 `Z`（米）。多个点落到同一像素时取最近的正 Z，无测量像素留空。
+
+这套参数的 H 给出 `u = 2303 - u_opt` 和 `v = v_opt`。SDK 像素的单相机内参与右手光学内参具有不同的水平主点和切向畸变系数，混用会造成水平偏移。图像需要缩放或裁切时，先投影到原生 RGB，再把同一像素变换应用于图像和投影点。
+
+### 安装角度、预览方向和时间
+
+这套外参将 ToF 原点变换到 RGB 光学系的约 `(-9.14, 7.22, -1.06) mm` 处，两光心相距约 11.69 mm，两根前向光轴夹角约 2.37°。完整三维旋转由 R 给出。
+
+Windows x64、Linux x86-64 和 Linux ARM64 的配准示例共用同一套 ToF 预览方向。先将原生 48×32 深度图顺时针旋转 90°，再对旋转后的图做水平镜像，得到 32×48 的预览图。原生格点 `(u,v)` 显示在 `(v,u)`。将深度配准到彩色图时，直接把同帧的原生 XYZ 传入 `projectToRgb`，由标定参数完成投影。这样每个深度值都与其原生三维点一一对应。
+
+RGB 和 ToF 分别采集。示例在同一设备和采集代次中，选择主机接收时刻最接近的 RGB 帧，最大接收时差 120 ms。快速移动的物体可能出现时间错位。检查空间配准时，让有清楚轮廓的目标静止，分别观察近处和远处的有效投影。
 
 ## 产品信息与测量规格
 
@@ -1598,7 +1660,7 @@ SDK 从相机接收 ToF 坐标系的 XYZ。将点云投到 RGB 像素还需要�
 | 项目 | 内容 |
 |---|---|
 | 产品 | RGBD 深度相机 |
-| SDK | 3.1.0（ABI v3） |
+| SDK | 3.1.1（ABI v3） |
 | 相机服务 | RV1103 固定地址完整镜像预装 `1.0.0-preview.3-usb-direct`。 |
 
 
@@ -1622,8 +1684,8 @@ SDK 从相机接收 ToF 坐标系的 XYZ。将点云投到 RGB 像素还需要�
 
 | 主机与接口 | 相机与验证范围 |
 |---|---|
-| Windows x64，SDK 3.1.0，ABI v3 | RV1103 通过 CX2 USB 直连。SDK 提供六个采集档位，Viewer 提供两个 48×32 档位。 |
-| Linux x86-64 与 Linux ARM64，SDK 3.1.0，ABI v3 | 使用相同的 CX2 协议和六档 C/C++ 接口。查阅对应架构的离线与单机实测回执。 |
+| Windows x64，SDK 3.1.1，ABI v3 | RV1103 通过 CX2 USB 直连。SDK 提供六个采集档位，Viewer 提供两个 48×32 档位。 |
+| Linux x86-64 与 Linux ARM64，SDK 3.1.1，ABI v3 | 使用相同的 CX2 协议和六档 C/C++ 接口。查阅对应架构的离线与单机实测回执。 |
 
 实机验收使用一台相机，比较导出 PLY 与相机传回的同帧 XYZ，并检查有效深度、视频和会话释放。表中的标称测距指标来自传感器数据手册。
 
@@ -2087,6 +2149,7 @@ C 和 C++ 链接同一份 CxwlDepthSdk.lib、加载同一个 DLL，无需分别�
 | CxwlDepthThreadedCapture | 无 | 工作线程创建、轮询、关闭；消费线程只读副本；最新帧覆盖队列 |
 | CxwlDepthSelfTest | `[-v] [-Report file.json]` | 离线检查公开导出、版本、六档能力和点云接口，并可输出诊断 JSON |
 | CxwlDepthViewer | 无 | Qt Widgets 完整参考程序，SDK 调用集中在 demo/DepthSdkClient.cpp |
+| CxwlDepthRgbdOverlay | `--save overlay.png` 或 `--project 0,0,1` | 独立配准示例。把同帧 ToF XYZ 投到 SDK 原始彩色图，Windows 无参数时显示实时窗口。见 [深度与彩色配准](#用内参和外参将-tof-深度配准到彩色图) 。 |
 
 ### 推荐运行顺序
 
@@ -2175,6 +2238,7 @@ PointCloud 在 `-Out` 指定的已有目录创建 cloud.ply 与 depth.pgm。省�
 | SDK/cmake | 版本化 find_package 和导入目标 CXWL::DepthSdk |
 | Example/c、Example/cpp、Example/common | C/C++ 示例及共享诊断函数 |
 | Example/QtViewer | MIT 许可的完整 Qt Widgets 示例源码 |
+| Example/cpp/RgbdOverlay | 独立配准示例及两份标定参数 JSON |
 | Example/bin | 可直接双击的启动器，共用 SDK/bin |
 | Doc/api/Chinese | HTML、唯一完整 Markdown API、JSON schemas |
 | Script | 示例构建、USB 诊断、严格校验和部署清单生成 |
@@ -2194,6 +2258,10 @@ cmake --build ../cxwl-build --config Release
 MSVC 项目必须使用 UTF-8 源码选项；CMake 导入目标自动传递 /utf-8。C 使用 DepthSdk.h；C++ 可直接用同一接口或 DepthSdk.hpp，不需要另一套 DLL。CMake 3.21+ 的部署脚本逐文件 copy_if_different，避免反复重写未变运行库。
 
 七个示例也可通过 `powershell -File Script/build-examples.ps1 -BuildDirectory ../cxwl-build -RunOfflineTests` 构建并自检。自检输出目录为 `bin/MINIMAL/Release`，采集示例为 `bin/STANDARD/Release`。构建目录放在包外可保持严格清单检查通过。
+
+### 独立配准示例
+
+配准示例可单独构建。使用 `Script/build-examples.ps1 -WithRgbdOverlay -QtRoot <Qt目录>`，或在 CMake 配置中传入 `-DCXWL_BUILD_RGBD_OVERLAY=ON` 和 Qt 前缀。Windows 可执行文件位于 `bin/FULL/Release`。运行方式见 [深度与彩色配准](#用内参和外参将-tof-深度配准到彩色图) 。
 
 ### QtViewer
 

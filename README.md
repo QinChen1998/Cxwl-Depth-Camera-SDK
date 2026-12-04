@@ -1,6 +1,6 @@
 # Cxwl Depth Camera SDK
 
-深度相机 SDK 3.1.0 支持 Windows x64、Linux x86-64 和 Linux ARM64。三平台共用 C ABI v3 和 C++17 封装。接入一台预装 `1.0.0-preview.3-usb-direct` 的 RV1103 相机即可采集。相机 USB 网口固定使用 `172.32.0.93/16`，SDK 通过 CX2 和 TCP 8943 连接。六档深度均支持 RGB 视频、径向米制深度和板端同帧 XYZ。 [连接与迁移说明](docs/sdk/usb.md)
+深度相机 SDK 3.1.1 支持 Windows x64、Linux x86-64 和 Linux ARM64。三平台共用 C ABI v3 和 C++17 封装。接入一台预装 `1.0.0-preview.3-usb-direct` 的 RV1103 相机即可采集。相机 USB 网口固定使用 `172.32.0.93/16`，SDK 通过 CX2 和 TCP 8943 连接。六档深度均支持 RGB 视频、径向米制深度和板端同帧 XYZ。 [连接与迁移说明](docs/sdk/usb.md)
 
 ## Windows 本地构建
 
@@ -29,7 +29,9 @@
 
 ## Linux 构建与集成
 
-Linux 以 Ubuntu 22.04 x86-64 和小端 ARM64 为验收基线。使用 CMake 构建 `libCxwlDepthSdk.so.3`，客户程序可通过 CMake 或 pkg-config 集成。Linux 交付流程包含七个 C/C++ 示例及 USB 网卡配置入口。[Linux SDK 接入说明](docs/DEPTH_SDK_LINUX.md)
+Linux 以 Ubuntu 22.04 x86-64 和小端 ARM64 为验收基线。使用 CMake 构建 `libCxwlDepthSdk.so.3`，客户程序可通过 CMake 或 pkg-config 集成。Linux 包提供八个独立 C/C++ 示例及 USB 网卡配置入口。[Linux SDK 接入说明](docs/DEPTH_SDK_LINUX.md)
+
+三个平台均提供独立的 `CxwlDepthRgbdOverlay` 示例和参考标定 JSON，可将原生 ToF 点云投影到彩色图并保存。Windows 还提供实时叠加预览。 [示例源码](sdk/examples/RgbdOverlay) · [内外参与配准步骤](docs/sdk/registration.md)
 
 - [项目结构与构建材料](docs/ARCHITECTURE.md)
 - [离线及实机验证](docs/TESTING.md)

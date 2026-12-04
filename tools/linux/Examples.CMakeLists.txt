@@ -5,6 +5,10 @@ find_package(CxwlDepthSdk 3.0 CONFIG REQUIRED
     PATHS "${CMAKE_CURRENT_SOURCE_DIR}/../SDK/lib/cmake/CxwlDepthSdk"
     NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
 find_package(Threads REQUIRED)
+option(CXWL_BUILD_RGBD_OVERLAY "Build the headless RGB / ToF registration example (Qt Gui)" OFF)
+if(CXWL_BUILD_RGBD_OVERLAY)
+    add_subdirectory(cpp/RgbdOverlay)
+endif()
 
 function(cxwl_example target source)
     add_executable(${target} ${source})

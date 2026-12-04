@@ -30,7 +30,13 @@ def verify(root):
         json.loads(data.decode('utf-8'))
     sdk=root/'SDK/bin'
     launchers=list((root/'Example/bin').glob('*.exe'))
-    assert len(launchers)==8 and not list((root/'Example/bin').glob('*.dll'))
+    has_registration = manifest.get('package_revision', 0) >= 5
+    assert len(launchers)==(9 if has_registration else 8) and not list((root/'Example/bin').glob('*.dll'))
+    if has_registration:
+        assert (root/'Example/bin/CxwlDepthRgbdOverlay.exe') in launchers
+        for name in ('rgb_intrinsics.json', 'tof_to_rgb.json'):
+            assert (root/'Example/cpp/RgbdOverlay/parameters'/name).is_file(), name
+        assert (root/'Doc/api/Chinese/sdk_registration.html').is_file()
     for launcher in launchers:
         assert (sdk/launcher.name).is_file(), f'Launcher target missing: {launcher.name}'
     components=json.loads((root/'SDK/runtime-components.json').read_text(encoding='utf-8'))

@@ -1,4 +1,4 @@
-# Linux 深度相机 SDK 3.1.0
+# Linux 深度相机 SDK 3.1.1
 
 适用于 Ubuntu 22.04 x86-64 和小端 ARM64，公开 C ABI v3 和 C++17 封装。应用从 ABI v1 或 v2 迁移时，按 `SDK/include/DepthSdk.h` 重新编译。RV1103 相机使用随完整镜像预装的 `1.0.0-preview.3-usb-direct` 服务。本机须有 RNDIS 驱动，主机请求签名使用系统 OpenSSL 3（Ubuntu 的 `libssl3`）。
 
@@ -36,6 +36,15 @@ RV_TEST_OFFLINE_ONLY=1 ../cxwl-linux-examples/CxwlDepthSelfTest
 ```
 
 `CxwlDepthQuickStart`、`CxwlDepthCppQuickStart`、`CxwlDepthThreadedCapture`、`CxwlDepthQuality`、`CxwlDepthPointCloud`、`CxwlDepthDeviceManagement`、`CxwlDepthSelfTest` 均提供源码及受验二进制。实机点云示例会生成 `cloud.ply` 与 `depth.pgm`。
+
+独立的第八个示例 `CxwlDepthRgbdOverlay` 在 x86-64 和 ARM64 均可无桌面运行。以下命令使用随包光学参数，在原始彩色图上叠加有效 ToF 点。第一条可离线验算，第二条使用已选中的相机。标定 JSON 与源码位于 `Example/cpp/RgbdOverlay/`。 [内外参与投影步骤](sdk/registration.md)
+
+```bash
+Example/bin/CxwlDepthRgbdOverlay --project 0,0,1
+Example/bin/CxwlDepthRgbdOverlay --save overlay.png
+```
+
+运行预编译示例直接使用包内的共享库。只重建配准示例时使用 Qt 6.11.1 Core、Gui 开发文件，配置 `-DCXWL_BUILD_RGBD_OVERLAY=ON -DCMAKE_PREFIX_PATH=/path/to/qt-6.11.1`，然后执行 `cmake --build ../cxwl-linux-examples --target CxwlDepthRgbdOverlay`。
 
 ```bash
 mkdir -p ./capture

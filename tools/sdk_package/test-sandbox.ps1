@@ -41,6 +41,8 @@ try {
     $package='C:\CxwlTest\package'
     Run 'manifest_strict' "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" "-NoProfile -ExecutionPolicy Bypass -File $package\Script\verify-sdk.ps1 -Strict" 0 180
     Run 'launcher_selftest' "$package\Example\bin\CxwlDepthSelfTest.exe"
+    Run 'launcher_rgbd_projection' "$package\Example\bin\CxwlDepthRgbdOverlay.exe" '--project 0,0,1'
+    Check 'rgbd_reference_pixel' ((Get-Content -Raw "$OutputRoot\launcher_rgbd_projection.stdout.txt").Trim() -eq '1256.623857 687.355004')
     Run 'launcher_bad_arguments' "$package\Example\bin\CxwlDepthQuickStart.exe" '"invalid mode with spaces"' 2
     $cloud='C:\CxwlTest\working directory'
     New-Item -ItemType Directory $cloud | Out-Null

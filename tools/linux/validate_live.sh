@@ -22,12 +22,16 @@ python3 -B -u "$root/tools/validate_sdk_live_outputs.py" --runtime "$stage/SDK/l
 mkdir "$output/pointcloud"
 "$examples/CxwlDepthPointCloud" -Out "$output/pointcloud" > "$output/pointcloud.log" 2>&1
 "$examples/CxwlDepthCppQuickStart" > "$output/cpp.log" 2>&1
-python3 -B - "$output" <<'PY'
+"$examples/CxwlDepthRgbdOverlay" --save "$output/overlay.png" > "$output/overlay.log" 2>&1
+python3 -B - "$output" "$examples/CxwlDepthRgbdOverlay" <<'PY'
+import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import struct
 import sys
+from PIL import Image
 
 output = Path(sys.argv[1])
 with (output / "pointcloud/depth.pgm").open("rb") as depth:
@@ -50,7 +54,14 @@ assert f"element vertex {len(points)}\n" in header and len(pgm_ranges) == len(ra
 error = max(abs(distance - mm / 1000) for distance, mm in zip(pgm_ranges, radial_mm))
 assert error < 0.00051
 assert "Owned depth 48x32, 1536 points" in (output / "cpp.log").read_text(encoding="utf-8")
+with Image.open(output / "overlay.png") as overlay:
+    assert overlay.size == (2304, 1296) and overlay.format == "PNG"
+    overlay.verify()
+overlay_log = (output / "overlay.log").read_text(encoding="utf-8")
+projected_points = int(re.search(r"(\d+) projected points", overlay_log)[1])
+assert 0 < projected_points <= 48 * 32
 result = {"passed": True, "pointcloud_valid_points": len(points), "pgm_nonzero_points": len(radial_mm),
+          "rgbd_projected_points": projected_points, "rgbd_example_sha256": hashlib.sha256(Path(sys.argv[2]).read_bytes()).hexdigest(),
           "pgm_rounded_to_zero_points": len(points) - len(pgm_ranges), "cpp_points": 1536, "max_radial_error_m": error}
 (output / "samples.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
 print(json.dumps(result))

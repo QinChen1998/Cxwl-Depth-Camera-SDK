@@ -15,6 +15,7 @@ from runtime import ARCHITECTURES, check_exports, sha256, standard_hash
 ROOT = Path(__file__).resolve().parents[2]
 MODES = ("board", "high", "8x8", "8x8-high", "16x16", "16x16-high")
 OFFLINE_CHECKS = {"elf-architecture-exports-dependencies", "packaged-selftest", "public-abi", "json-contract",
+                  "rgbd-projection", "rgbd-off-axis", "rgbd-behind-sensor",
                   "offline-device-list", "offline-usb-blocked", "customer-configure", "customer-build",
                   "customer-selftest", "pkg-config-c99", "consumer-c99", "pkg-config-c11", "consumer-c11"}
 
@@ -42,7 +43,8 @@ def check_acceptance(stage, arch, offline, live, samples, product):
             raise ValueError("Acceptance does not match this architecture and these runtime bytes")
     examples = {path.name: sha256(path) for path in sorted((stage / "Example/bin").iterdir())}
     if (not offline.get("passed") or not OFFLINE_CHECKS.issubset(offline.get("checks", []))
-            or offline.get("exports") != exports or len(examples) != 7 or offline.get("example_sha256") != examples):
+            or offline.get("exports") != exports or len(examples) != 8 or "CxwlDepthRgbdOverlay" not in examples
+            or offline.get("example_sha256") != examples):
         raise ValueError("The customer examples or offline acceptance checks are incomplete")
     modes = live.get("modes", [])
     if (live.get("platform") != "Linux" or tuple(row["mode"] for row in modes) != MODES
@@ -59,6 +61,8 @@ def check_acceptance(stage, arch, offline, live, samples, product):
         raise ValueError("Physical transition and release acceptance is incomplete")
     if not samples.get("passed") or samples.get("cpp_points") != 1536 or samples.get("pointcloud_valid_points", 0) <= 0:
         raise ValueError("Physical C and C++ sample acceptance is incomplete")
+    if samples.get("rgbd_projected_points", 0) <= 0 or samples.get("rgbd_example_sha256") != examples["CxwlDepthRgbdOverlay"]:
+        raise ValueError("RGB / ToF capture did not pass with this example executable")
     return {"sdk_version": version, "abi_version": abi, "platform": f"linux-{arch}",
             "exports": exports, "standard_runtime_sha256": runtime, "hardware_connected_for_validation": True}
 
@@ -160,6 +164,9 @@ def main():
         shutil.copytree(stage, root, symlinks=True)
         shutil.copyfile(ROOT / "LICENSE", root / "LICENSE")
         shutil.copyfile(ROOT / "docs/DEPTH_SDK_LINUX.md", root / "Doc/Linux-SDK.md")
+        guide = (ROOT / "docs/sdk/registration.md").read_text(encoding="utf-8")
+        (root / "Doc/sdk").mkdir(exist_ok=True)
+        (root / "Doc/sdk/registration.md").write_text(guide.replace("@page sdk_registration ", "# ", 1), encoding="utf-8")
         shutil.copyfile(ROOT / "docs/POINT_CLOUD_RECORDING.md", root / "Doc/PointCloudRecording.md")
         if args.manual:
             manual = read_json(args.manual / "doxygen-build.json")

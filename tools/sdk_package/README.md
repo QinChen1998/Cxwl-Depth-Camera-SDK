@@ -1,8 +1,8 @@
-# RGBD 深度相机 C/C++ SDK 3.1.0 · Windows USB 直连
+# RGBD 深度相机 C/C++ SDK 3.1.1 · Windows USB 直连
 
 获取 **8×8、16×16 或 48×32 的米制径向深度、板端 XYZ 点云、同帧 SNR／有效位和 2304×1296 RGB8 视频**。三种分辨率均有普通和高精度档。周期 66 ms、积分 600k、SNR 阈值 6 的历史实验中，两个 48×32 档的深度输出均约 15 Hz。C/C++ 共用 DLL。 [六档模式值、量程与测量条件](Doc/api/Chinese/sdk_specifications.html)
 
-SDK 3.1.0 使用 ABI v3。普通与高精度模式的 TMF8829 默认积分均为 1200K。
+SDK 3.1.1 使用 ABI v3。普通与高精度模式的 TMF8829 默认积分均为 1200K。
 
 [示例速查](Example/README.md) · [选择连接方式](Doc/api/Chinese/sdk_lifecycle.html) · [HTML 手册](Doc/api/Chinese/index.html) · [单文件 PDF](Doc/api/Chinese/API_REFERENCE.pdf) · [读取录制的点云](Doc/api/Chinese/sdk_data.html#sdk_recorded_ply) · [客户版点云读取说明（PDF）](Doc/api/Chinese/点云录制数据读取说明.pdf)
 
@@ -29,6 +29,8 @@ Get-ChildItem -LiteralPath $out
 ./Example/bin/CxwlDepthQuickStart.exe high
 ./Example/bin/CxwlDepthViewer.exe
 ```
+
+双击 `Example/bin/CxwlDepthRgbdOverlay.exe` 打开独立配准窗口，或用 `--save overlay.png` 保存原尺寸叠加图。源码和参考参数位于 `Example/cpp/RgbdOverlay/`。 [内外参与投影步骤](Doc/api/Chinese/sdk_registration.html)
 
 自行部署 Viewer 时选择 FULL。通过 Windows RNDIS 网卡接入预装设备服务的相机。Viewer 的深度、视频和点云共用一个采集会话，[窗口与鼠标操作](Example/QtViewer/README.md)。深度回调中调用 `CxwlDepth_GetFramePointCloud` 即可读取板端 XYZ，使用 `CxwlDepth_SavePointCloudPly` 可保存当前帧。帧回调中的 `stream` 区分视频／深度，使用 `row_stride_bytes` 访问图像；回调返回前复制异步处理需要的数据。
 
@@ -67,6 +69,8 @@ powershell -File Script/build-examples.ps1 -BuildDirectory ../cxwl-build -RunOff
 ```
 
 默认只构建七个 C/C++ 示例。`CxwlDepthSelfTest` 部署 MINIMAL 至 `bin/MINIMAL/Release`；采集示例部署 STANDARD 至 `bin/STANDARD/Release`。可选 Viewer 需 Qt 6.11.1 MSVC x64，使用 `-WithViewer -QtRoot <Qt目录>`，输出至 `bin/FULL/Release`。
+
+单独重建配准示例时使用 `-WithRgbdOverlay -QtRoot <Qt目录>`，输出也在 `bin/FULL/Release`。
 
 | 部署档位 | 内容与用途 |
 |---|---|
