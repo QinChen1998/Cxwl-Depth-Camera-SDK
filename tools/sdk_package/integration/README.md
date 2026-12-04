@@ -42,11 +42,10 @@ cxwl_install_runtime(DESTINATION bin PROFILE STANDARD)
 ~~~powershell
 vcpkg install cxwl-depth-sdk:x64-windows --overlay-ports="<SDK包>/Integration/vcpkg/ports"
 vcpkg install "cxwl-depth-sdk[core]:x64-windows" --overlay-ports="<SDK包>/Integration/vcpkg/ports"
-vcpkg install "cxwl-depth-sdk[usb-tools]:x64-windows" --overlay-ports="<SDK包>/Integration/vcpkg/ports"
-vcpkg install "cxwl-depth-sdk[viewer,usb-tools]:x64-windows" --overlay-ports="<SDK包>/Integration/vcpkg/ports"
+vcpkg install "cxwl-depth-sdk[viewer]:x64-windows" --overlay-ports="<SDK包>/Integration/vcpkg/ports"
 ~~~
 
-依次为 STANDARD（使用已登记网络设备）、MINIMAL、STANDARD 加 USB 工具、FULL 加 USB 工具。首次 USB 发现／登记需要 `usb-tools`。目标 triplet 必须为 Windows x64 动态库。消费者使用 vcpkg 工具链后调用 `find_package(CxwlDepthSdk 3.0 CONFIG REQUIRED)`。vcpkg 集成将随包的 Release DLL 用于 Debug 和 Release 客户应用，SDK 分配的 JSON 统一由 SDK 释放。
+三条命令依次安装 STANDARD、MINIMAL 和 FULL。STANDARD 和 FULL 均支持通过 USB 网卡发现和登记相机。目标 triplet 必须为 Windows x64 动态库。消费者使用 vcpkg 工具链后调用 `find_package(CxwlDepthSdk 3.0 CONFIG REQUIRED)`。vcpkg 集成将随包的 Release DLL 用于 Debug 和 Release 客户应用，SDK 分配的 JSON 统一由 SDK 释放。
 
 将 overlay 单独复制到项目时，把 `CXWL_SDK_ROOT` 指向包含 `sdk-manifest.json` 的完整解压目录。复制当前 Windows x64 动态 triplet 到自定义 triplet 目录，加入以下设置，使 vcpkg 将路径带入构建环境并计入 ABI 缓存键。 [vcpkg triplet 变量](https://learn.microsoft.com/en-us/vcpkg/users/triplets#vcpkg_env_passthrough)
 

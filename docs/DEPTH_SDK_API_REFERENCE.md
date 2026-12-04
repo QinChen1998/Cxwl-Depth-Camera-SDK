@@ -1600,9 +1600,14 @@ SDK 从相机接收 ToF 坐标系的 XYZ。随包的独立配准示例提供普�
 
 先用设备管理示例登记并选中相机，关闭占用采集的程序。在 Windows 包根目录双击 `Example/bin/CxwlDepthRgbdOverlay.exe`，左侧显示 SDK 原始彩色图，可勾选叠加绿点。右侧单独显示 ToF 深度。Linux x86-64、ARM64 可在无桌面环境下直接保存一张配准图。
 
+在 Windows PowerShell 的 SDK 包根目录执行下列命令。管道会等待 PNG 写完，并在终端显示投影点数。
+
+```powershell
+./Example/bin/CxwlDepthRgbdOverlay.exe --save overlay.png | Out-Host
+```
+
 | 用途 | 在 SDK 包根目录执行 |
 |---|---|
-| Windows 保存叠加图 | `./Example/bin/CxwlDepthRgbdOverlay.exe --save overlay.png` |
 | Linux 保存叠加图 | `./Example/bin/CxwlDepthRgbdOverlay --save overlay.png` |
 | 离线验算一个点 | 在相应程序后加 `--project 0,0,1`，结果为 `1256.623857 687.355004`，单位为 RGB 像素 |
 
