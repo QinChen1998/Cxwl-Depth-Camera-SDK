@@ -30,18 +30,39 @@ public:
     QString hostId;
     quint64 id=0,next=0,checkedStop=0;
     QString revision,state="idle",error,deviceId;
+    void clearCheck() {
+        id=0;checkedStop=0;revision.clear();checked={};
+        error.clear();deviceId.clear();hostId.clear();absent=false;known=false;
+    }
+    void expireCheck() {
+        clearCheck();
+        state="cancelled";
+    }
+    void refreshCheck() {
+        if(!id)return;
+        // A completed scan is tied to both snapshots. Once revoked, the ID
+        // must not become valid again if an old registry is restored.
+        try {
+            if(session->stopRevision()==checkedStop
+                && RvDeviceStore(session->deviceStorePath()).revision()==revision)return;
+        } catch(const std::exception &) {}
+        expireCheck();
+    }
     bool run(bool checkOnly,bool start,bool confirmed,bool defaultSelection) {
         if(active || !session->userStopped() || session->busy()) return false;
         const auto stop=session->stopRevision();
         RvDeviceStore store(session->deviceStorePath());
-        if(confirmed && (!id || stop!=checkedStop || store.revision()!=revision)) return false;
+        const auto snapshot=store.revision();
+        if(confirmed && (!id || stop!=checkedStop || snapshot!=revision)) {
+            expireCheck();
+            return false;
+        }
         const auto previous=checked;
         const auto saved=store.profiles();
         auto selected=confirmed?previous.endpoint.serial:qEnvironmentVariable("CXWL_DEPTH_USB_SERIAL").trimmed().toLower();
         if(selected.isEmpty() && defaultSelection && DeviceService::attached().size()>1)selected=session->deviceProfile().serial;
-        id=0;error.clear();deviceId.clear();hostId.clear();checked={};absent=false;known=false;active=true;
+        clearCheck();active=true;
         state=checkOnly?"checking":"enrolling";
-        const auto snapshot=store.revision();
         auto *watch=new QFutureWatcher<Result>(this);
         connect(watch,&QFutureWatcher<Result>::finished,this,[=] {
             const auto r=watch->result();watch->deleteLater();active=false;
@@ -105,8 +126,9 @@ bool checkRvUsbDevice(RvUsbEnrollment *u){return u && u->run(true,false,false,fa
 bool connectRvDevice(RvUsbEnrollment *u,bool allowSaved,bool){return u && u->run(false,true,false,allowSaved);}
 bool enrollCheckedRvUsbDevice(RvUsbEnrollment *u,quint64 id,bool start,bool,bool){return u && id && u->id==id && u->run(false,start,true,false);}
 bool rvUsbOperationBusy(const RvUsbEnrollment *u){return u && u->active;}
-QJsonObject rvUsbOperationStatus(const RvUsbEnrollment *u) {
+QJsonObject rvUsbOperationStatus(RvUsbEnrollment *u) {
     if(!u)return {{"state","idle"},{"check_id",0}};
+    u->refreshCheck();
     return {{"state",u->state},{"phase","device_service"},{"error",u->error},{"check_id",qint64(u->id)},
         {"known",u->known},{"absent",u->absent},{"device_id",u->deviceId},{"runtime_replaced",false},
         {"attachment_id",u->checked.endpoint.adapter},{"host_authorization_id",u->hostId}};

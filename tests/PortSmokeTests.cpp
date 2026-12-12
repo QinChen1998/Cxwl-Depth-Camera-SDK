@@ -158,6 +158,7 @@ int runPortSmokeTests(SensorMainWindow &window,const QString &path)
         CxwlDepthFrame frame{};
         frame.size = sizeof(frame);
         frame.stream = CXWL_DEPTH_STREAM_DEPTH;
+        frame.mode = session->m_mode;
         frame.coordinate = CXWL_DEPTH_COORDINATE_SENSOR_RADIAL;
         constexpr uint32_t rowBytes = CXWL_DEPTH_WIDTH * sizeof(float);
         constexpr uint32_t stride = rowBytes + 8;
@@ -193,6 +194,7 @@ int runPortSmokeTests(SensorMainWindow &window,const QString &path)
         CxwlDepthFrame frame{};
         frame.size = sizeof(frame);
         frame.stream = CXWL_DEPTH_STREAM_VIDEO;
+        frame.mode = session->m_mode;
         QImage rgb = source.convertToFormat(QImage::Format_RGB888);
         frame.image = {rgb.constBits(), uint64_t(rgb.sizeInBytes()), uint32_t(rgb.width()), uint32_t(rgb.height()),
                        uint32_t(rgb.bytesPerLine()), CXWL_DEPTH_PIXEL_RGB8};
@@ -489,6 +491,9 @@ int runPortSmokeTests(SensorMainWindow &window,const QString &path)
                             && take.entryList({"*.ply"}, QDir::Files).size() == 2 && withDepth->isEnabled() && withRgb->isEnabled()
                             && recordStatus->text().contains(QDir::toNativeSeparators(take.path()))
                             && contents("frame-00000002.ply").contains("element vertex 0\n"));
+                        const auto expectedMode = QByteArray("comment mode ") + QByteArray::number(session->m_mode) + '\n';
+                        check(prefix + "MODE", contents("frame-00000001.ply").contains(expectedMode)
+                            && contents("frame-00000002.ply").contains(expectedMode));
                         check(prefix + "DEPTH", take.exists("depth") == saveDepth && (!saveDepth ||
                             (contents("depth/frame-00000001.f32") == depth && contents("depth/frame-00000002.f32") == emptyGrid)));
                         const auto rows = contents("frames.csv").trimmed().split('\n');

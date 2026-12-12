@@ -42,6 +42,7 @@ public:
     bool retainingRecoveryDisplay() const { return !m_destroying && !m_userStopped && m_recoveryDisplayTimer.isActive(); }
     bool waitingForReconnect() const { return m_reconnectTimer.isActive(); }
     bool controlProcessActive() const;
+    QString registrationError() const;
     QString stateText() const { return m_stateText; }
     QString detailText() const { return m_detailText; }
     double videoFps() const { return m_videoFps; }

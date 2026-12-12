@@ -1,7 +1,8 @@
 /* Copy depth, SNR and valid data from the SAME callback.
- * Requires a camera; prints the first owned sample after capture.
+ * Requires a camera; reports coverage and the first usable distance in a copied frame.
  * Check capabilities and all dimensions/strides before copying. */
 #include "SampleSupport.h"
+#include <math.h>
 typedef struct Sample {
     float *metres;
     unsigned char *snr, *valid;
@@ -53,9 +54,22 @@ int main(void)
     while (!sample.received && !sample.malformed && sample_now_ms() < deadline)
         if (!sample_poll(session)) break;
     success = sample.received && !sample.malformed;
-    if (success) printf("帧 / Frame %llu: %.4f m, SNR %u, valid %u\n", (unsigned long long)sample.sequence,
-        sample.metres[0], sample.snr[0], sample.valid[0]);
-    else fputs("质量帧超时或布局不匹配 / No valid quality frame before timeout, or image layout mismatch.\n", stderr);
+    if (success) {
+        size_t usable = 0, first = 0;
+        for (size_t i = 0; i < count; ++i) {
+            /* The sensor flag can be set even when the distance is missing (zero). */
+            if (sample.valid[i] == 1 && isfinite(sample.metres[i]) && sample.metres[i] > 0) {
+                if (!usable) first = i;
+                ++usable;
+            }
+        }
+        printf("帧 / Frame %llu: %zu/%zu 可用点 / usable points\n",
+            (unsigned long long)sample.sequence, usable, count);
+        if (usable)
+            printf("(%zu, %zu) %.4f m, SNR %u, valid %u\n", first % sample.width, first / sample.width,
+                sample.metres[first], (unsigned)sample.snr[first], (unsigned)sample.valid[first]);
+        else sample_depth_help();
+    } else fputs("质量帧超时或布局不匹配 / No quality frame before timeout, or image layout mismatch.\n", stderr);
 cleanup:
     if (!sample_disconnect(&session)) success = 0;
     free(sample.metres); free(sample.snr); free(sample.valid);

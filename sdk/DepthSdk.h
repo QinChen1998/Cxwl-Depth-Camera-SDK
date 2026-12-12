@@ -168,9 +168,9 @@ enum {
     CXWL_DEPTH_STAGE_STARTING = 3, /**< 正在启动板端采集。 */
     CXWL_DEPTH_STAGE_WAITING_FOR_DEPTH = 4 /**< 采集已启动，正在等待有效深度帧。 */
 };
-/** @brief ToF 深度图的宽度，单位为像素。也用于标称射线和点云的网格列数。 */
+/** @brief 48×32 基线档的列数。实际深度和点云宽度取当前帧的 image.width。 */
 #define CXWL_DEPTH_WIDTH 48u
-/** @brief ToF 深度图的高度，单位为像素。也用于标称射线和点云的网格行数。 */
+/** @brief 48×32 基线档的行数。实际深度和点云高度取当前帧的 image.height。 */
 #define CXWL_DEPTH_HEIGHT 32u
 
 /** @brief 分步创建采集会话或指定设备管理器路径时使用的选项。
@@ -259,14 +259,14 @@ typedef void (CXWL_DEPTH_CALL *CxwlDepthEventCallback)(void *user, uint32_t even
 enum {
     CXWL_DEPTH_STATE_STOPPED = 0, /**< 会话已停止。若设备准备就绪，可再次调用 CxwlDepth_Start。 */
     CXWL_DEPTH_STATE_CONNECTING = 1, /**< 正在准备设备、启动采集或等待两条数据流就绪。 */
-    CXWL_DEPTH_STATE_STREAMING = 2, /**< 视频和深度均已就绪。 */
+    CXWL_DEPTH_STATE_STREAMING = 2, /**< 视频和深度均已出帧。深度帧可能全部缺测。 */
     CXWL_DEPTH_STATE_RECOVERING = 3, /**< 采集链路中断，SDK 正在等待或执行恢复。 */
     CXWL_DEPTH_STATE_STOPPING = 4, /**< 停止或释放请求正在处理。 */
     CXWL_DEPTH_STATE_ERROR = 5 /**< 会话报告连接或采集失败。可读取 `error_category` 和详细诊断。 */
 };
 /** @brief 会话错误类别
  *
- * 用于 CxwlDepthSessionStatus 的 `error_category` 字段。完整诊断可通过 CxwlDepth_GetState 查询。
+ * 用于 CxwlDepthSessionStatus 的 `error_category` 字段。完整诊断可通过 CxwlDepth_GetStateAlloc 查询。
  */
 enum {
     CXWL_DEPTH_ERROR_NONE = 0, /**< 当前无会话错误。 */
@@ -352,7 +352,7 @@ typedef struct CxwlDepthSessionStatus {
              connection_stage; /**< 连接准备阶段，使用 `CXWL_DEPTH_STAGE_*` 常量。 */
     uint32_t busy, /**< 为 1 时，会话有正在执行或等待的操作。 */
              video_available, /**< 为 1 时，当前视频流已有可用帧。 */
-             depth_available, /**< 为 1 时，当前深度流已有可用帧。 */
+             depth_available, /**< 为 1 时，当前深度流已收到帧。可用测距点数须逐像素判断。 */
              retaining_display; /**< 为 1 时，断流恢复期间可临时保留上一帧的显示内容。 */
     uint32_t switch_active, /**< 为 1 时，采集档位正在切换。 */
              switch_estimated_ms, /**< 最近一次切换的预计毫秒数，初始为 0。仅当 `switch_active` 为 1 时用于进度提示。 */
@@ -371,7 +371,7 @@ typedef struct CxwlDepthManagerStatus {
              busy, /**< 为 1 时，采集会话或与其关联的后台操作处于忙状态。 */
              can_manage, /**< 为 1 时，管理器空闲并可管理设备。 */
              maintenance_running; /**< 为 1 时，板端文件维护正在执行。 */
-    uint64_t usb_check_id; /**< 当前 USB 检查结果的有效 ID。无有效结果时为 0。 */
+    uint64_t usb_check_id; /**< 当前管理器签发的 USB 检查 ID。停止或登记库变化后失效，无有效结果时为 0。 */
 } CxwlDepthManagerStatus;
 
 /** @brief 当前选中设备的档案信息和本会话观察到的标定版本。
@@ -415,7 +415,7 @@ typedef struct CxwlDepthFrameEx {
     uint32_t size; /**< SDK 填写的扩展帧结构体字节大小。 */
     CxwlDepthFrame frame; /**< 本次回调的图像帧及元数据。 */
     CxwlDepthImage snr; /**< 非空时 pixel_format 为 CXWL_DEPTH_PIXEL_U8，表示首峰信噪比。视频或无同帧质量数据时，图像为空。 */
-    CxwlDepthImage valid_mask; /**< 非空时 pixel_format 为 CXWL_DEPTH_PIXEL_U8，0 为无效，1 为有效。视频或无同帧质量数据时，图像为空。 */
+    CxwlDepthImage valid_mask; /**< 板端原始有效位图，格式为 CXWL_DEPTH_PIXEL_U8。0 表示无效，1 仍可能对应距离 0。仅使用同帧同位置有效位为 1 且径向距离为有限正数的测距点。视频或缺少同帧质量数据时图像为空。 */
 } CxwlDepthFrameEx;
 
 /** @brief 接收扩展帧及可用的同帧测量质量图。
@@ -435,7 +435,7 @@ typedef void (CXWL_DEPTH_CALL *CxwlDepthFrameExCallback)(void *user, const CxwlD
  * @param[in] user 原样传递给回调的上下文；有效期须覆盖回调订阅。
  * @param[out] session 输出句柄，失败为 NULL；必须在最终关闭成功后停止使用。
  * @return OK 请求已排队；INVALID_ARGUMENT 选项冲突或格式无效；BUSY 已有会话／管理器忙；WRONG_THREAD 线程错误；DEVICE_NOT_FOUND 目标或检查 ID 失效；UNAVAILABLE 离线保护或初始化失败。
- * @note NULL 选项使用普通模式、AUTO、PREPARE。已有管理器时路径参数必须为 NULL；非零 USB 检查 ID 必须来自该管理器。SAVED_ONLY 不登记 USB。返回 OK 仅表示异步请求已接受。
+ * @note NULL 选项使用 48×32 普通档、AUTO、PREPARE。档位只在当前会话内生效。已有管理器时路径参数必须为 NULL，非零 USB 检查 ID 必须来自该管理器。SAVED_ONLY 不登记 USB。返回 OK 仅表示异步请求已接受。
  * @see @ref sdk_lifecycle
  */
 CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_ConnectWithOptions(
@@ -550,7 +550,7 @@ CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Disconnect(CxwlDepthSes
  * @param[in] options 带 size 和 abi_version 的选项，字符串在调用期间有效。
  * @param[out] session 输出句柄，失败为 NULL；必须在最终关闭成功后停止使用。
  * @return OK 已创建停止状态会话；INVALID_ARGUMENT 路径或选项无效；BUSY 已有会话／管理器；WRONG_THREAD 与已有应用事件循环的所有者线程不一致；UNAVAILABLE 初始化失败。
- * @note 本函数不自动采集。依次 Subscribe、SelectDevice／SetMode、Start。options 不可为 NULL。
+ * @note 初始档位为 CXWL_DEPTH_BOARD，本函数不自动采集。依次 Subscribe、SelectDevice／SetMode、Start。options 不可为 NULL。
  * @see @ref sdk_lifecycle
  */
 CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Open(const CxwlDepthOptions *options, CxwlDepthSession **session);
@@ -628,7 +628,7 @@ CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_GetState(CxwlDepthSessi
  */
 CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_SelectDevice(CxwlDepthSession *session, const char *device_id_utf8);
 /**
- * @brief 选择原生分辨率和精度档位，采集中切换会异步重启。
+ * @brief 选择当前会话的分辨率和精度档位。采集中切档会异步重启，Stop 后再 Start 保留档位。
  * @param[in] session 有效采集句柄，必须在创建它的线程使用。
  * @param[in] mode 公开的 SDK 采集档位常量。
  * @return OK 已受理；INVALID_ARGUMENT 句柄或参数无效；BUSY 尚未空闲或仍在回调；WRONG_THREAD 非所有者线程；UNAVAILABLE 内部操作失败。DEVICE_NOT_FOUND 登记目标不存在、未就绪或检查 ID 已失效。
@@ -638,8 +638,8 @@ CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_SetMode(CxwlDepthSessio
 /**
  * @brief 启动已选择且准备就绪的设备，适用于 Open 和 Connect。
  * @param[in] session 有效采集句柄，必须在创建它的线程使用。
- * @return OK 启动请求已受理；DEVICE_NOT_FOUND 设备尚未准备；BUSY 前一操作未完成或仍在回调；INVALID_ARGUMENT 句柄无效；WRONG_THREAD 线程错误；UNAVAILABLE 内部操作失败。
- * @note 设备尚未准备就绪时返回 DEVICE_NOT_FOUND；不会替代 USB 登记流程。
+ * @return OK 启动请求已受理或已在稳定采集，DEVICE_NOT_FOUND 设备尚未准备，BUSY 正在启动、切档、恢复、停止或仍在回调，INVALID_ARGUMENT 句柄无效，WRONG_THREAD 线程错误，UNAVAILABLE 内部操作失败。
+ * @note 在 STOPPED 且空闲时启动。稳定出流时重复调用保留当前帧和 session_epoch。需要重新启动采集时调用 CxwlDepth_Reconnect。
  * @see @ref sdk_lifecycle
  */
 CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Start(CxwlDepthSession *session);
@@ -661,10 +661,10 @@ CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Reconnect(CxwlDepthSess
 /**
  * @brief 清理所选设备的故障状态，并恢复配套采集运行环境。
  * @param[in] manager 有效设备管理器，必须在创建它的线程使用。
- * @param[in] device_id_utf8 ListSavedDevices 返回的设备标识。
+ * @param[in] device_id_utf8 CxwlDepth_ListSavedDevicesAlloc 返回的设备标识。
  * @return OK 恢复请求已受理；BUSY 仍有采集句柄或操作进行中；DEVICE_NOT_FOUND 设备未登记或未就绪；INVALID_ARGUMENT 参数无效；WRONG_THREAD 线程错误；UNAVAILABLE 无法受理。
- * @note 先 Disconnect 至 OK，再调用本接口。继续 PollDeviceManager；收到 RECOVERY_CHANGED 后查询 GetDeviceManagerState.recovery，state=ready 表示恢复完成，再用 ConnectWithOptions 启动所需模式。恢复会保留故障证据、核对采集所有权、清理已退出的故障锁，并按需更新配套运行文件。活动采集客户端须先断开。
- * @see CxwlDepth_GetDeviceManagerState
+ * @note 先 Disconnect 至 OK，再调用本接口。继续 PollDeviceManager，收到 RECOVERY_CHANGED 后通过 CxwlDepth_GetDeviceManagerStateAlloc 查询 recovery 对象。state=ready 表示恢复完成，再用 ConnectWithOptions 启动所需模式。恢复会保留故障证据、核对采集所有权、清理已退出的故障锁，并按需更新配套运行文件。活动采集客户端须先断开。
+ * @see CxwlDepth_GetDeviceManagerStateAlloc
  */
 CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_RecoverDevice(
     CxwlDepthDeviceManager *manager, const char *device_id_utf8);
@@ -805,7 +805,7 @@ CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_GetFramePointCloud(
     const CxwlDepthFrame *depth, CxwlDepthFrame *cloud);
 
 /** @brief 将一帧板端 XYZ 点云保存为二进制 PLY。
- * @param[in] frame 实时深度回调帧、板端 XYZ 帧或调用方拥有的同帧 XYZ 副本。图像支持行填充。
+ * @param[in] frame 实时深度回调帧、板端 XYZ 帧或调用方拥有的同帧 XYZ 副本。图像支持行填充。副本须保留原帧的 SDK 档位 mode，且图像尺寸须与档位匹配。
  * @param[in] path_utf8 以 NUL 结尾的 UTF-8 文件路径。父目录须已存在。成功时原子替换同名文件。
  * @return OK 表示完整文件已提交，INVALID_ARGUMENT 表示帧或路径参数无效，UNAVAILABLE 表示实时帧缺少同帧点云，或文件写入、提交失败。
  * @note 同步、无需会话，可在工作线程使用拥有的帧副本。文件采用 PLY 1.0 binary_little_endian，

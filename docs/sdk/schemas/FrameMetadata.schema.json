@@ -4,11 +4,11 @@
   "type": "object",
   "properties": {
     "width": {
-      "const": 48,
+      "type": "integer",
       "description": "输出深度列数。"
     },
     "height": {
-      "const": 32,
+      "type": "integer",
       "description": "输出深度行数。"
     },
     "depth_unit": {
@@ -57,18 +57,10 @@
     },
     "sensor_mode": {
       "type": "integer",
-      "enum": [
-        11,
-        12
-      ],
       "description": "传感器预设。"
     },
     "candidate_mode": {
       "type": "integer",
-      "enum": [
-        24,
-        25
-      ],
       "description": "板端普通／高精度模式。"
     },
     "model": {
@@ -92,15 +84,15 @@
       "description": "原生深度路径。"
     },
     "dtof_width": {
-      "const": 48,
+      "type": "integer",
       "description": "原始测距列数。"
     },
     "dtof_height": {
-      "const": 32,
+      "type": "integer",
       "description": "原始测距行数。"
     },
     "dtof_bytes": {
-      "const": 6144,
+      "type": "integer",
       "description": "原始测距包字节数（每点 4 字节）。"
     },
     "dtof_format": {
@@ -199,6 +191,56 @@
       "pattern": "^[0-9]+$"
     }
   },
+  "oneOf": [
+    {
+      "title": "SDK 1 · 48×32 普通",
+      "properties": {
+        "sensor_mode": {"const": 11}, "candidate_mode": {"const": 24},
+        "width": {"const": 48}, "height": {"const": 32},
+        "dtof_width": {"const": 48}, "dtof_height": {"const": 32}, "dtof_bytes": {"const": 6144}
+      }
+    },
+    {
+      "title": "SDK 2 · 48×32 高精度",
+      "properties": {
+        "sensor_mode": {"const": 12}, "candidate_mode": {"const": 25},
+        "width": {"const": 48}, "height": {"const": 32},
+        "dtof_width": {"const": 48}, "dtof_height": {"const": 32}, "dtof_bytes": {"const": 6144}
+      }
+    },
+    {
+      "title": "SDK 3 · 8×8 普通",
+      "properties": {
+        "sensor_mode": {"const": 0}, "candidate_mode": {"const": 30},
+        "width": {"const": 8}, "height": {"const": 8},
+        "dtof_width": {"const": 8}, "dtof_height": {"const": 8}, "dtof_bytes": {"const": 256}
+      }
+    },
+    {
+      "title": "SDK 4 · 8×8 高精度",
+      "properties": {
+        "sensor_mode": {"const": 2}, "candidate_mode": {"const": 31},
+        "width": {"const": 8}, "height": {"const": 8},
+        "dtof_width": {"const": 8}, "dtof_height": {"const": 8}, "dtof_bytes": {"const": 256}
+      }
+    },
+    {
+      "title": "SDK 5 · 16×16 普通",
+      "properties": {
+        "sensor_mode": {"const": 5}, "candidate_mode": {"const": 32},
+        "width": {"const": 16}, "height": {"const": 16},
+        "dtof_width": {"const": 16}, "dtof_height": {"const": 16}, "dtof_bytes": {"const": 1024}
+      }
+    },
+    {
+      "title": "SDK 6 · 16×16 高精度",
+      "properties": {
+        "sensor_mode": {"const": 6}, "candidate_mode": {"const": 33},
+        "width": {"const": 16}, "height": {"const": 16},
+        "dtof_width": {"const": 16}, "dtof_height": {"const": 16}, "dtof_bytes": {"const": 1024}
+      }
+    }
+  ],
   "required": [
     "width",
     "height",

@@ -116,6 +116,7 @@ def run(dll_path, work):
             assert [row["selected"] for row in devices] == [True, False]
             assert [row["name"] for row in devices] == ["CXWL Depth Camera - 0000000000000001", "Offline device 2"]
             assert all(row["family"] == "CXWL Depth Camera" and row["modes"] == [1, 2] and row["ready"] for row in devices)
+            assert all(row["supported_modes"] == [1, 2, 3, 4, 5, 6] for row in devices)
             assert mode(session, 0) == 1
             assert read(get_state, session)["mode"] == 1
             assert select(session, b"unknown-device") == 4
@@ -123,9 +124,11 @@ def run(dll_path, work):
             assert mode(session, 2) == 0
             state = read(get_state, session)
             assert state["device_id"] == "fixture-2" and state["mode"] == 2 and state["user_stopped"]
-            assert mode(session, 1) == 0 and poll(session) == 0
+            # Leave a non-default mode selected. Reopening must still start in mode 1.
+            assert mode(session, 6) == 0 and poll(session) == 0
             assert check_usb(session) == 6
             assert stop(session) == 0 and registry.read_bytes() == before
+            assert read(get_state, session)["mode"] == 6
         finally:
             assert (close if cycle == 0 else disconnect)(session) == 0
         assert poll(session) == 1
@@ -251,13 +254,19 @@ def run(dll_path, work):
     frame.image.byte_count += 1
     struct.pack_into("<f", xyz, 116, float("nan"))
     assert save(c.byref(frame), name) == 1 and path.read_bytes() == data
-    for mode, width, height in ((3, 8, 8), (5, 16, 16), (1, 48, 32)):
+    for mode, width, height in ((3, 8, 8), (4, 8, 8), (5, 16, 16), (6, 16, 16), (1, 48, 32), (2, 48, 32)):
         zeros = (Point * (width * height))()
         frame.mode = mode
         frame.image = Image(c.addressof(zeros), c.sizeof(zeros), width, height, width * 12, 4)
         assert save(c.byref(frame), name) == 0
-        header, binary = path.read_bytes().split(b"end_header\n")
+        saved = path.read_bytes()
+        header, binary = saved.split(b"end_header\n")
         assert b"element vertex 0\n" in header and not binary
+        assert f"comment mode {mode}\n".encode() in header
+        for wrong in (0, 7, 24, 3 if width == 48 else 1):
+            frame.mode = wrong
+            assert save(c.byref(frame), name) == 1 and path.read_bytes() == saved
+        frame.mode = mode
     assert save(c.byref(frame), b"") == 1
     assert save(c.byref(frame), str(work / "missing" / "cloud.ply").encode()) == 6
     print("PASS board XYZ view scope, caller-owned padded XYZ and exact PLY values")

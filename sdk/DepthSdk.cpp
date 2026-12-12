@@ -389,7 +389,9 @@ struct CxwlDepthSession {
     {
         QString state = "connecting";
         QString reason;
-        const auto usbStatus = rvUsbOperationStatus(usb);
+        auto usbStatus = rvUsbOperationStatus(usb);
+        const auto registrationError = controller->registrationError();
+        if (!registrationError.isEmpty()) usbStatus["error"] = registrationError;
         if (disconnecting) state = "disconnecting";
         else if (!captureRequested) {
             if (busy()) state = "stopping";
@@ -400,6 +402,7 @@ struct CxwlDepthSession {
             if (controller->userStopped()) {
                 state = "error";
                 if (boardFilesRequired) reason = "board_files_required";
+                else if (!registrationError.isEmpty()) reason = "usb_setup_failed";
                 else if (target != CXWL_DEPTH_TARGET_SAVED
                          && (!error.isEmpty() || usbStatus["state"] == "error")) reason = "usb_setup_failed";
                 else reason = "capture_failed";
@@ -720,6 +723,12 @@ CxwlDepthSession *DepthSdkQt::validationSession(CxwlDepthDeviceManager *manager,
     return session;
 }
 
+// Share implementations without nesting publicCall: one failed client call
+// should produce a single log entry under the function the client invoked.
+static CxwlDepthResult openSession(const CxwlDepthOptions *options, CxwlDepthSession **session);
+static CxwlDepthResult connectSession(const CxwlDepthConnectOptions *input, CxwlDepthFrameCallback frame,
+    CxwlDepthEventCallback event, void *user, CxwlDepthSession **session);
+
 CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Connect(
     uint32_t mode, CxwlDepthFrameCallback frame, CxwlDepthEventCallback event, void *user, CxwlDepthSession **session)
 {
@@ -734,7 +743,7 @@ CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Connect(
         }, true);
         if (result != CXWL_DEPTH_OK) { if (session) *session = nullptr; return result; }
     }
-    const auto result = CxwlDepth_ConnectWithOptions(&options, frame, event, user, session);
+    const auto result = connectSession(&options, frame, event, user, session);
     if (result == CXWL_DEPTH_OK && manager) { manager->nextTarget = CXWL_DEPTH_TARGET_AUTO; manager->nextCheck = 0; }
     return result;
 
@@ -745,7 +754,12 @@ CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_ConnectWithOptions(
     const CxwlDepthConnectOptions *input, CxwlDepthFrameCallback frame,
     CxwlDepthEventCallback event, void *user, CxwlDepthSession **session)
 {
-    return publicCall(__func__, [&]() -> CxwlDepthResult {
+    return publicCall(__func__, [&] { return connectSession(input, frame, event, user, session); });
+}
+
+static CxwlDepthResult connectSession(const CxwlDepthConnectOptions *input, CxwlDepthFrameCallback frame,
+    CxwlDepthEventCallback event, void *user, CxwlDepthSession **session)
+{
     if (!session) return CXWL_DEPTH_INVALID_ARGUMENT;
     *session = nullptr;
     CxwlDepthConnectOptions options{};
@@ -796,14 +810,12 @@ CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_ConnectWithOptions(
     const auto runtime = options.runtime_directory_utf8 ? QByteArray(options.runtime_directory_utf8) : sdkModuleDirectory().toUtf8();
     const auto store = options.device_store_utf8 ? QByteArray(options.device_store_utf8) : managedStore().toUtf8();
     CxwlDepthOptions paths{sizeof(paths), CXWL_DEPTH_ABI_VERSION, runtime.constData(), store.constData()};
-    auto result = CxwlDepth_Open(&paths, session);
+    auto result = openSession(&paths, session);
     if (result != CXWL_DEPTH_OK) return result;
     try { result = selectTarget(**session); }
     catch (...) { releaseSession(*session); *session = nullptr; throw; }
     if (result != CXWL_DEPTH_OK) { releaseSession(*session); *session = nullptr; }
     return result;
-
-    });
 }
 
 CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Disconnect(CxwlDepthSession *session)
@@ -816,7 +828,11 @@ CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Disconnect(CxwlDepthSession *session)
 
 CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Open(const CxwlDepthOptions *options, CxwlDepthSession **session)
 {
-    return publicCall(__func__, [&]() -> CxwlDepthResult {
+    return publicCall(__func__, [&] { return openSession(options, session); });
+}
+
+static CxwlDepthResult openSession(const CxwlDepthOptions *options, CxwlDepthSession **session)
+{
     if (!session) return CXWL_DEPTH_INVALID_ARGUMENT;
     *session = nullptr;
     if (!options || options->size < sizeof(*options) || options->abi_version != CXWL_DEPTH_ABI_VERSION
@@ -840,8 +856,6 @@ CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Open(const CxwlDepthOptions *options, 
     } catch (...) {
         return CXWL_DEPTH_UNAVAILABLE;
     }
-
-    });
 }
 
 CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Close(CxwlDepthSession *session)
@@ -1024,8 +1038,12 @@ CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Start(CxwlDepthSession *session)
 {
     return publicCall(__func__, [&]() -> CxwlDepthResult {
     return withSession(session, [](CxwlDepthSession &sdk) {
+        if (sdk.busy() || sdk.controller->waitingForReconnect()) return CXWL_DEPTH_BUSY;
         if (!sdk.controller->deviceProfile().ready()) return CXWL_DEPTH_DEVICE_NOT_FOUND;
-        if (sdk.busy()) return CXWL_DEPTH_BUSY;
+        // A repeated Start must not clear the current frames or replace the capture.
+        // Reconnect is the explicit request to start a new generation.
+        if (!sdk.controller->userStopped())
+            return sdk.videoAvailable && sdk.depthAvailable ? CXWL_DEPTH_OK : CXWL_DEPTH_BUSY;
         sdk.error.clear();
         sdk.boardFilesRequired = false;
         sdk.captureRequested = true;

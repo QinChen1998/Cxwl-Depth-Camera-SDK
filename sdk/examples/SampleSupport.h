@@ -52,6 +52,11 @@ static void sample_capture_help(void)
     fputs("检查 USB 数据线、设备权限和直连网卡。请参照配套 Linux SDK 的 USB 接入说明。\n", stderr);
 #endif
 }
+static void sample_depth_help(void)
+{
+    fputs("未测到正距离。请将镜头对准 1 米内、能覆盖画面中心的静止物体再试。\n"
+          "No positive distances. Aim at a stationary object within 1 m covering the centre of the image and retry.\n", stderr);
+}
 static void sample_file_help(void)
 {
     fputs("下一步 / Next: 在可写目录重试，检查磁盘空间与文件占用。\n"

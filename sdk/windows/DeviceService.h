@@ -5,8 +5,14 @@
 #include <QtCore/QSemaphore>
 #include <QtNetwork/QHostAddress>
 #include <memory>
+#include <stdexcept>
 
 namespace DeviceService {
+// Carry the failure category across the capture worker without parsing translated text.
+struct RegistrationError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 struct Endpoint {
     QString serial, adapter;
     QHostAddress local, remote;

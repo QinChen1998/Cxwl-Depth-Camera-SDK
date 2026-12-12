@@ -154,6 +154,9 @@ def capture(sdk, runtime, registry, output, preset, seconds):
                      and metadata["tof_timestamp_ns"] == f.stamp), "Frame header and depth metadata disagree")
             require((metadata["sensor_mode"], metadata["candidate_mode"], metadata["dtof_fov_correction"]) ==
                     (sensor, candidate, 6), "Board mode or F6 mismatch")
+            require((metadata["width"], metadata["height"], metadata["dtof_width"], metadata["dtof_height"],
+                     metadata["dtof_bytes"]) == (width, height, width, height, width * height * 4),
+                    "Depth grid or payload size does not match the selected mode")
             release = metadata["calibration_release"]
             require(release and release == snapshot.setdefault("release", release), "Missing or changing calibration release")
             depth = plane(f.image, width, height, 2, "<f4")
@@ -188,6 +191,7 @@ def capture(sdk, runtime, registry, output, preset, seconds):
                 header, vertices = ply.read_bytes().split(b"end_header\n", 1)
                 require(header.startswith(b"ply\nformat binary_little_endian 1.0\n")
                         and f"element vertex {positive.sum()}\n".encode() in header
+                        and f"comment mode {mode}\n".encode() in header
                         and f"comment sequence {f.sequence}\n".encode() in header
                         and vertices == points[positive].tobytes(), "Exported PLY differs from the live board cloud")
                 result["ply_matches_board_bytes"] = True
@@ -225,7 +229,9 @@ def capture(sdk, runtime, registry, output, preset, seconds):
         else:
             raise RuntimeError("Timed out waiting for both streams and quality frames")
         require(len(generations) == 1 and next(iter(generations))[0] == status.epoch, "Mixed capture generations")
-        require(len(rgb_levels) > 1 and "depth" in snapshot, "Missing scene signal")
+        require(len(rgb_levels) > 1 and "rgb" in snapshot, "Missing RGB scene signal")
+        require("depth" in snapshot, "No positive distances in the sample. Aim at a stationary object "
+                "within 1 m covering the centre of the image and retry.")
         result.update(streaming_observed_s=round(now - streaming, 2), connect_to_streaming_s=round(streaming - started, 2),
                       calibration_release=snapshot["release"], processing_fov=6, single_generation=True,
                       rgb_sample_levels=len(rgb_levels), valid_depth_pixels_min=min(valid_counts),
@@ -310,8 +316,14 @@ def verify_transitions(sdk, runtime, registry, output, modes):
 
     check(sdk.ConnectWithOptions(c.byref(options), None, None, None, c.byref(session)), "ConnectWithOptions")
     try:
+        require(sdk.Start(session) == 2, "Start must return BUSY while the connection is queued")
         check(sdk.SubscribeEx(session, observe, None, None), "SubscribeEx")
         ready("connect", 1)
+        epoch = status.epoch
+        check(sdk.Start(session), "repeat Start while streaming")
+        check(sdk.GetSessionStatus(session, c.byref(status)), "status after repeat Start")
+        require(status.state == 2 and not status.busy and status.video and status.depth and status.epoch == epoch,
+                "Repeat Start interrupted the current capture")
         for mode in modes[1:]:
             check(sdk.SetMode(session, mode), "SetMode")
             ready("switch", mode)

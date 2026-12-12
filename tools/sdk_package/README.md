@@ -1,8 +1,8 @@
-# RGBD 深度相机 C/C++ SDK 3.1.1 · Windows USB 直连
+# RGBD 深度相机 C/C++ SDK 3.1.2 · Windows USB 直连
 
 获取 **8×8、16×16 或 48×32 的米制径向深度、板端 XYZ 点云、同帧 SNR／有效位和 2304×1296 RGB8 视频**。三种分辨率均有普通和高精度档。周期 66 ms、积分 600k、SNR 阈值 6 的历史实验中，两个 48×32 档的深度输出均约 15 Hz。C/C++ 共用 DLL。 [六档模式值、量程与测量条件](Doc/api/Chinese/sdk_specifications.html)
 
-SDK 3.1.1 使用 ABI v3。普通与高精度模式的 TMF8829 默认积分均为 1200K。
+SDK 3.1.2 使用 ABI v3。普通与高精度模式的 TMF8829 默认积分均为 1200K。
 
 [示例速查](Example/README.md) · [选择连接方式](Doc/api/Chinese/sdk_lifecycle.html) · [HTML 手册](Doc/api/Chinese/index.html) · [单文件 PDF](Doc/api/Chinese/API_REFERENCE.pdf) · [读取录制的点云](Doc/api/Chinese/sdk_data.html#sdk_recorded_ply) · [客户版点云读取说明（PDF）](Doc/api/Chinese/点云录制数据读取说明.pdf)
 
@@ -35,6 +35,8 @@ Get-ChildItem -LiteralPath $out
 自行部署 Viewer 时选择 FULL。通过 Windows RNDIS 网卡接入预装设备服务的相机。Viewer 的深度、视频和点云共用一个采集会话，[窗口与鼠标操作](Example/QtViewer/README.md)。深度回调中调用 `CxwlDepth_GetFramePointCloud` 即可读取板端 XYZ，使用 `CxwlDepth_SavePointCloudPly` 可保存当前帧。帧回调中的 `stream` 区分视频／深度，使用 `row_stride_bytes` 访问图像；回调返回前复制异步处理需要的数据。
 
 ### 五分钟排查
+
+**有视频、深度全为 0 或可用点很少**。先将镜头对准 1 米内、能覆盖画面中心的静止物体，运行 `./Example/bin/CxwlDepthQuality.exe` 查看可用点数。目标过远可能没有有效返回。使用同帧质量图时，仅统计 `valid_mask` 为 1 且径向距离为有限正数的像素。
 
 1. **USB 枚举。** 用数据线直连相机并确认供电。在 Windows 设备管理器的「网络适配器」中观察插拔时是否出现相机的 RNDIS 网卡。若无变化，先换一根已确认可传数据的线或换 USB 口。
 2. **设备服务。** 在 Viewer 中扫描并核对机身序号。服务版本不兼容时使用与出厂固件配套的 SDK。

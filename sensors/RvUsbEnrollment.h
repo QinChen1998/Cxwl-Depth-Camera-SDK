@@ -13,5 +13,5 @@ bool checkRvUsbDevice(RvUsbEnrollment *operation);
 bool enrollCheckedRvUsbDevice(RvUsbEnrollment *operation, quint64 checkId, bool startAfter,
                               bool readOnlyIfReady = false, bool offerRgbLsc = false);
 bool rvUsbOperationBusy(const RvUsbEnrollment *operation);
-QJsonObject rvUsbOperationStatus(const RvUsbEnrollment *operation);
+QJsonObject rvUsbOperationStatus(RvUsbEnrollment *operation);
 CXWL_DEPTH_INTERNAL QJsonObject checkRvUsbEnrollmentCore();
