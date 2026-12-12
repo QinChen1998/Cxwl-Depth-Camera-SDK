@@ -1,10 +1,10 @@
-# Linux 深度相机 SDK 3.1.1
+# Linux 深度相机 SDK 3.1.2
 
 适用于 Ubuntu 22.04 x86-64 和小端 ARM64，公开 C ABI v3 和 C++17 封装。应用从 ABI v1 或 v2 迁移时，按 `SDK/include/DepthSdk.h` 重新编译。RV1103 相机使用随完整镜像预装的 `1.0.0-preview.3-usb-direct` 服务。本机须有 RNDIS 驱动，主机请求签名使用系统 OpenSSL 3（Ubuntu 的 `libssl3`）。
 
 ## 接入相机
 
-使用 USB 数据线连接一台相机，确认 Linux 枚举出了它的 USB 网卡。使用机身序列号核对该接口。SDK 将 CX2 TCP 8943 连接绑定到该 USB 网卡，并核对相机回执中的序列号和设备实例标识。 [安全边界与档案迁移](sdk/usb.md)
+使用 USB 数据线连接一台相机，确认 Linux 枚举出了它的 USB 网卡。使用机身序列号核对该接口。SDK 将 CX2 TCP 8943 连接绑定到该 USB 网卡，并核对相机回执中的序列号和设备实例标识。
 
 ```bash
 read -r serial
@@ -24,6 +24,14 @@ Example/bin/CxwlDepthDeviceManagement list
 Linux 设备档案与本机主机授权位于 `${XDG_DATA_HOME:-$HOME/.local/share}/DepthCameraAndTactileSensor/config`。每个 Linux 用户分别登记相机。主机授权文件保存在仅当前用户可访问的目录内，档案备份与授权文件应分开管理。连接已登记相机时，使用 `CXWL_DEPTH_TARGET_SAVED`、`CXWL_DEPTH_CONNECT_SAVED_ONLY` 和列表中的设备 ID。
 
 普通登记主机可以使用 `CxwlDepth_Reconnect` 恢复采集。设备管理器的 `CxwlDepth_RecoverDevice` 用于清理故障锁、恢复板端运行文件，需要维护授权。
+
+若已收到深度帧但距离全为 0 或可用点很少，先将镜头对准 1 米内、能覆盖画面中心的静止物体，再运行 `Example/bin/CxwlDepthQuality`。有同帧有效位图时，只有 `valid_mask` 为 1 且径向距离为有限正数的点可用。
+
+### 传输安全与迁移
+
+请在受控的物理 USB 直连环境中使用相机。控制请求采用一次性挑战签名，板端核验主机公钥、操作权限和采集所有权。控制回执、RGB 和深度数据通过明文 TCP 传输。
+
+服务 `1.0.0-preview.2-usb-direct` 与 `1.0.0-preview.3-usb-direct` 使用同一 CX2 协议。历史 `1.0.0-preview.1` 证书版使用原配 SDK。迁移到直连版或整板擦写后，请核对机身序号，重新运行 `scan` 和 `connect-usb`，再用 `list` 取得当前设备 ID。停止会话或修改登记库后，原 USB 检查 ID 失效。维护和校正权限按新主机登记标识重新授予。
 
 ## 构建客户应用与样例
 

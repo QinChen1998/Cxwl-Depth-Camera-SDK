@@ -12,7 +12,7 @@ Linux 使用随包的 `sudo sh Script/cxwl-usb-network configure "$serial"`，�
 
 SDK 根据 USB 枚举序号、物理网卡和相机首次启动时生成的设备实例标识核对实物。每个上位机系统用户首次登记时自动生成独立密钥，板端登记其公钥。Windows 私钥保存在当前用户的凭据管理器，Linux 私钥保存在当前用户专用的 `usb-host-authorizations` 目录。分发镜像和 SDK 不包含这些私钥。
 
-更换相机时先核对实物，再在设备管理中确认登记。API 客户端使用 `CxwlDepth_ScanUsb` 发起检查，等待管理器空闲，通过 `CxwlDepth_GetManagerStatus` 获取 `usb_check_id`，再将它传给 `CxwlDepth_ConnectWithOptions`。检查和连接须使用同一管理器。设备在两步之间拔插或重启时，重新扫描。
+更换相机时先核对实物，再在设备管理中确认登记。API 客户端使用 `CxwlDepth_ScanUsb` 发起检查，等待管理器空闲，通过 `CxwlDepth_GetManagerStatus` 获取非零 `usb_check_id`，再将它传给 `CxwlDepth_ConnectWithOptions`。检查和连接须使用同一管理器。停止会话或修改登记库后，原检查 ID 失效，状态查询返回 0。设备在两步之间拔插或重启时也须重新扫描。使用旧 ID 收到 `CXWL_DEPTH_DEVICE_NOT_FOUND` 时，重新检查并明确指定新目标。
 
 ## 传输安全与迁移
 

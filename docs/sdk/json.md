@@ -38,7 +38,8 @@ C++ 可用 cxwl::state、cxwl::devices、cxwl::manager_state 获取 std::string�
 | `ready` | boolean | 是 | 设备档案的连接准备状态。实时连接状态通过 GetSessionStatus 查询。 |
 | `selected` | boolean | 是 | 是否当前所选。 |
 | `family` | string | 是 | 兼容的设备族标识。 |
-| `modes` | array | 是 | 支持的 SDK 模式值。 |
+| `modes` | array | 是 | 为兼容旧客户端保留的 48×32 档位 `[1, 2]`。 |
+| `supported_modes` | array | 否 | 运行库支持的全部 SDK 档位，本版为 `[1, 2, 3, 4, 5, 6]`。较早的运行库缺少此字段时可回退读取 `modes`。 |
 
 ### 管理器登记设备列表
 
@@ -60,9 +61,9 @@ C++ 可用 cxwl::state、cxwl::devices、cxwl::manager_state 获取 std::string�
 | `connection_state` | string | 是 | connecting/connected/reconnecting/error/stopping/stopped/disconnecting；所有连接入口均提供。 |
 | `error` | string | 是 | Connect 系列为错误分类字符串或空；Open 会话为内部诊断文本或空。程序优先读取 GetSessionStatus.error_category。 |
 | `busy` | boolean | 是 | 操作执行／退出中。 |
-| `mode` | integer | 是 | SDK 常量 1／2，分别由 SDK 映射到板端预设 24／25；调用方传 1／2，见术语表。 |
+| `mode` | integer | 是 | SDK 档位 1–6。调用连接和切档接口时传入此编号，对应关系见下方帧元数据表。 |
 | `video_available` | boolean | 是 | 当前代次视频可用。 |
-| `depth_available` | boolean | 是 | 当前代次深度可用。 |
+| `depth_available` | boolean | 是 | 当前代次已收到深度帧，可用测距点数须逐像素判断。 |
 | `connection_stage` | integer | 是 | 0=IDLE，1=CHECKING，3=STARTING，4=WAITING_FOR_DEPTH；保留 2。 |
 | `retaining_display` | boolean | 是 | 恢复期间可临时保留上一帧像素。 |
 | `switch_active` | boolean | 是 | 正在切换采集模式。 |
@@ -88,7 +89,7 @@ C++ 可用 cxwl::state、cxwl::devices、cxwl::manager_state 获取 std::string�
 | 字段 | 类型 | 必有 | 含义 |
 |---|---|---|---|
 | `state` | string | 是 | idle/checking/ready/network_required/update_required/registration_required/enrolling/enrolled/using_saved_device/cancelled/error。`checking`、`enrolling` 时继续派发。会话停止且空闲，检查 ID 有效且状态为 `ready`、`network_required`、`update_required` 或 `registration_required` 时可提交 `CxwlDepth_EnrollUsb`。`start_after=0` 时等登记完成再启动。检查取消或 ID 失效后重新检查。 |
-| `check_id` | integer | 是 | 有效 USB 检查 ID；0 表示无有效检查。按 64 位整数读取。 |
+| `check_id` | integer | 是 | 按 64 位整数读取。停止或登记库变化后，原检查结果变为 `cancelled`，ID 归零，须重新检查。 |
 | `phase` | string | 否 | 诊断阶段字符串；可新增。无检查对象时省略。 |
 | `error` | string | 否 | 诊断文本，成功时可为空；无检查对象时省略。 |
 | `device_id` | string | 否 | 会话级 USB 状态中的内部登记 ID。 |
@@ -136,10 +137,21 @@ C++ 可用 cxwl::state、cxwl::devices、cxwl::manager_state 获取 std::string�
 
 [机器可读 Schema](schemas/FrameMetadata.schema.json)
 
+`CxwlDepthFrame.mode` 与 `GetStateAlloc` 的 `mode` 使用 SDK 档位。元数据中的 `sensor_mode` 和 `candidate_mode` 用于诊断。`width`、`height` 与 `dtof_width`、`dtof_height` 分别相等。
+
+| SDK 档位 | 网格 | 精度 | `sensor_mode` | `candidate_mode` | `dtof_bytes` |
+|---|---|---|---|---|---|
+| 1 | 48×32 | 普通 | 11 | 24 | 6144 |
+| 2 | 48×32 | 高精度 | 12 | 25 | 6144 |
+| 3 | 8×8 | 普通 | 0 | 30 | 256 |
+| 4 | 8×8 | 高精度 | 2 | 31 | 256 |
+| 5 | 16×16 | 普通 | 5 | 32 | 1024 |
+| 6 | 16×16 | 高精度 | 6 | 33 | 1024 |
+
 | 字段 | 类型 | 必有 | 含义 |
 |---|---|---|---|
-| `width` | number | 是 | 输出深度列数。 |
-| `height` | number | 是 | 输出深度行数。 |
+| `width` | integer | 是 | 输出深度列数。 |
+| `height` | integer | 是 | 输出深度行数。 |
 | `depth_unit` | string | 是 | 径向米制 float32。 |
 | `depth_location` | string | 是 | 原生测距。 |
 | `native_order` | boolean | 是 | 保留原网格顺序。 |
@@ -163,9 +175,9 @@ C++ 可用 cxwl::state、cxwl::devices、cxwl::manager_state 获取 std::string�
 | `dtof_fov_correction` | number | 是 | 深度处理采用的 ToF 视场校正档位，本产品为 6（F6）。传感器自身的档位见 sensor_fov_correction。 |
 | `tof_reused` | boolean | 是 | 未重用旧深度。 |
 | `work_mode` | string | 是 | 原生深度路径。 |
-| `dtof_width` | number | 是 | 原始测距列数。 |
-| `dtof_height` | number | 是 | 原始测距行数。 |
-| `dtof_bytes` | number | 是 | 原始测距包字节数（每点 4 字节）。 |
+| `dtof_width` | integer | 是 | 原始测距列数。 |
+| `dtof_height` | integer | 是 | 原始测距行数。 |
+| `dtof_bytes` | integer | 是 | 原始测距包字节数（每点 4 字节）。读取图像时按各自的 `row_stride_bytes` 换行。 |
 | `dtof_format` | string | 是 | 板端原始数据布局。 |
 | `dtof_range_unit` | string | 是 | 原始测距量化单位；输出图像已换成米。 |
 | `dtof_source` | string | 是 | 原始测距来源标识。 |

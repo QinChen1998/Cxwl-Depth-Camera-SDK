@@ -24,6 +24,7 @@ struct RvSessionController::ServiceState {
         std::shared_ptr<DeviceService::Capture> capture;
         QString error;
         bool stopFailed=false;
+        bool registrationFailed=false;
     };
     QFutureWatcher<Result> operation;
     QFutureWatcher<QString> ping;
@@ -32,6 +33,7 @@ struct RvSessionController::ServiceState {
     std::unique_ptr<DeviceService::MediaPipe> depth, rgb;
     quint16 depthPort=0,rgbPort=0;
     bool pending=false;
+    QString registrationError;
 };
 
 RvSessionController::RvSessionController(QObject *parent, const QString &deviceStorePath)
@@ -44,11 +46,8 @@ RvSessionController::RvSessionController(QObject *parent, const QString &deviceS
     try { m_device = RvDeviceStore(m_deviceStorePath).active(); }
     catch (const std::exception &error) { m_deviceError = QString::fromUtf8(error.what()); }
 
-    auto settings = RuntimeDiscovery::depthSettings();
-    const int savedMode = RvDtofCandidates::modeForScheme(settings.value("depth/imagingScheme").toString());
-    if (savedMode >= 0) m_dtofMode = savedMode;
-    settings.setValue("depth/imagingScheme", currentImagingScheme());
-
+    // The SDK owns a session-local mode. The Viewer restores its own preference
+    // through DepthSdkClient and supplies that mode when connecting.
     m_controlTimeout.setSingleShot(true);
     m_controlTimeout.setInterval(60000);
     m_switchFrameTimeout.setSingleShot(true);
@@ -70,6 +69,7 @@ RvSessionController::RvSessionController(QObject *parent, const QString &deviceS
         auto result=m_service->operation.result();m_service->pending=false;
         setProperty("rvReleaseUnconfirmed",result.stopFailed);
         m_service->capture=result.capture;
+        if(result.registrationFailed && !m_userStopped)m_service->registrationError=result.error;
         if(!result.error.isEmpty()){failPreviewControl(result.error);return;}
         if(m_userStopped || !result.capture || !m_controlPending) {
             m_controlPending=false;
@@ -149,6 +149,11 @@ bool RvSessionController::controlProcessActive() const
     return m_service->pending;
 }
 
+QString RvSessionController::registrationError() const
+{
+    return m_service->registrationError;
+}
+
 bool RvSessionController::beginBoardFileOperation()
 {
     if (m_destroying || !userStopped() || busy() || automaticConnecting() || controlProcessActive()
@@ -214,7 +219,6 @@ void RvSessionController::selectImagingScheme(const QString &scheme)
     }
     m_dtofMode = mode;
     m_dtofReceipt = {};
-    RuntimeDiscovery::depthSettings().setValue("depth/imagingScheme", scheme);
     if (!m_userStopped) submitCapture();
     else { emit configurationChanged(); updateState(); }
 }
@@ -269,6 +273,7 @@ QJsonObject RvSessionController::imagingSwitchDiagnostics() const
 void RvSessionController::submitCapture(bool startAfter, bool reconnecting, bool automatic, const QString &expectedBoot)
 {
     if (busy() || controlProcessActive()) return;
+    m_service->registrationError.clear();
     const auto priorOwner=m_captureOwner;
     if(reconnecting&&(priorOwner["owner_generation"].toString().isEmpty()||priorOwner["owner_boot"].toString().isEmpty())){
         failPreviewControl(tr("The previous board capture identity is unavailable. Reconnect from Device Manager."));
@@ -413,6 +418,7 @@ void RvSessionController::startImaging(bool automatic,const QString &expectedBoo
 void RvSessionController::stop()
 {
     ++m_stopRevision;
+    m_service->registrationError.clear();
     if (m_destroying) return;
     if (m_userStopped && m_transitioning) return;
     const bool previousTransition = m_transitioning;
@@ -685,6 +691,9 @@ void RvSessionController::launchServiceCapture(const QString &expectedBoot) {
         try {
             if(old)DeviceService::stop(*old);
             result.capture=std::make_shared<DeviceService::Capture>(DeviceService::start(device,mode,generation,expectedBoot));
+        } catch(const DeviceService::RegistrationError &e) {
+            result.registrationFailed=true;
+            result.error=QString::fromUtf8(e.what());
         } catch(const std::exception &e){result.error=QString::fromUtf8(e.what());}
         return result;
     }));

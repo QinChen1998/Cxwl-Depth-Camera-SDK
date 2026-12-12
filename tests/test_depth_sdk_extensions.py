@@ -83,6 +83,11 @@ def run_extensions(dll_path, work):
     assert error(c.byref(e)) == 0 and e.code == 5  # Success did not erase failure.
     co = ConnectOptions(size=c.sizeof(ConnectOptions), abi=3, mode=1)
     session = handle(123)
+    simple_connect = bind('Connect', c.c_uint32, handle, handle, handle, c.POINTER(handle))
+    previous = len(logs)
+    assert simple_connect(0, None, None, None, c.byref(session)) == 1 and not session.value
+    assert len(logs) == previous + 1 and logs[-1][2].startswith(b'CxwlDepth_Connect:')
+    assert error(c.byref(e)) == 0 and e.function == b'CxwlDepth_Connect'
     co.target, co.policy = 2, 1
     assert connect(c.byref(co), None, None, None, c.byref(session)) == 1 and not session.value
     co.target, co.policy = 0, 2  # Retired calibration-offer policy.

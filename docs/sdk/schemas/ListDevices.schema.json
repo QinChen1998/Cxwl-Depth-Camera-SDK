@@ -35,16 +35,14 @@
       },
       "modes": {
         "type": "array",
-        "items": {
-          "type": "integer"
-        },
+        "items": {"enum": [1, 2]},
+        "uniqueItems": true,
         "description": "兼容原有客户端的 48×32 SDK 模式值。"
       },
       "supported_modes": {
         "type": "array",
-        "items": {
-          "type": "integer"
-        },
+        "items": {"enum": [1, 2, 3, 4, 5, 6]},
+        "uniqueItems": true,
         "description": "运行库支持的全部 SDK 模式值。对较早的运行库可回退读取 modes。"
       }
     },

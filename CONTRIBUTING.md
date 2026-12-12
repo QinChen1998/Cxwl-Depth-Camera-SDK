@@ -25,14 +25,17 @@ git config --local core.hooksPath .githooks
 
 ## Pull Request
 
+- 创建分支时按用途命名。分支名、PR 标题和正文均不得包含 `codex`。
 - 每个 PR 使用具体中文标题，在正文说明改了什么以及如何验证。`PR1`、`PR2` 等占位标题不合格。
 - `main` 必须通过 PR 合并。贡献检查通过后，PR 需要仓库所有者或任意一位现任管理员批准。提交发生变化后需重新取得审批。其他分支合并无此审批要求。
 - `main` 的审批人维护在 `.github/CODEOWNERS`。管理员名单变化时，同时更新该文件和 GitHub 的 `Releases` 环境审批人。贡献者可通过 fork 提交 PR。
 
 ## GitHub Releases
 
-先按 [Windows SDK 本地交付](docs/SOURCE_DISTRIBUTION.md#windows-sdk-本地交付) 验收 ZIP，再创建草稿，并附上 ZIP 和同名 `.sha256` 文件。草稿的目标提交必须是用于制作包的 `main` 提交。通过 **发布 Windows SDK** 工作流提交版本标签和 ZIP 的 SHA-256。
+每个 SDK 版本只发布一个 GitHub Release，标签为 `v<版本号>`，例如 `v3.1.2`。Windows x64、Linux x86-64 和 Linux ARM64 必须来自同一个已合并的 `main` 提交。
 
-Linux 的 x64 和 ARM64 按 [Linux SDK 本地交付](docs/SOURCE_DISTRIBUTION.md#linux-sdk-本地交付) 各自完成离线、RV1103 实机和成品校验后，再创建同一 SDK 版本的 Linux 草稿。Linux 标签使用 `v<版本号>-linux`，例如 `v3.0.0-linux`。草稿指向用于制包的 `main` 提交，并附上两个 `.tar.gz` 及各自的 `.sha256`。通过 **发布 Linux SDK** 工作流指定该提交和两个归档的 SHA-256。
+1. 按 [Windows SDK 本地交付](docs/SOURCE_DISTRIBUTION.md#windows-sdk-本地交付) 验收 ZIP。按 [Linux SDK 本地交付](docs/SOURCE_DISTRIBUTION.md#linux-sdk-本地交付) 分别完成 x64 和 ARM64 的离线、RV1103 实机和成品校验。
+2. 创建一个指向该提交完整 SHA 的发布草稿。上传 Windows 的 `.zip`、Linux 的两个 `.tar.gz` 和三个同名 `.sha256` 文件，共六份附件。校验文件沿用制包工具的格式，Windows 文件名前为一个空格和星号，Linux 文件名前为两个空格。
+3. 从 `main` 运行 **发布三平台 SDK** 工作流，输入该提交的完整 SHA 和三个归档各自的 SHA-256。工作流按 `sdk/product.json` 确定标签，校验六份附件后一次性发布。
 
 发布工作流只能从 `main` 运行。`Releases` 环境要求仓库所有者或任意一位现任管理员审批，审批后复核草稿、提交和资产摘要，再发布到 GitHub。GitHub Releases 同时允许有写权限的账号直接操作，因此普通贡献者使用 fork，仓库写权限仅授予所有者和管理员。仓库发布和更正均走审批流程。

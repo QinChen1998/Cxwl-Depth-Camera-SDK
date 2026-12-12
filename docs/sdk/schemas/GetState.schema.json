@@ -18,11 +18,8 @@
     },
     "mode": {
       "type": "integer",
-      "enum": [
-        1,
-        2
-      ],
-      "description": "SDK 模式常量（不是板端 24/25）；以头文件定义为准。"
+      "enum": [1, 2, 3, 4, 5, 6],
+      "description": "SDK 采集档位。1、2 为 48×32，3、4 为 8×8，5、6 为 16×16。每组依次为普通和高精度。"
     },
     "video_available": {
       "type": "boolean",
@@ -30,7 +27,7 @@
     },
     "depth_available": {
       "type": "boolean",
-      "description": "当前代次深度可用。"
+      "description": "当前代次已收到深度帧，可用测距点数须逐像素判断。"
     },
     "connection_stage": {
       "type": "integer",

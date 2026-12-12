@@ -57,6 +57,7 @@ static int save(const Sample *sample, const PathChar *directory)
     const CxwlDepthPoint *points = sample->points;
     size_t count = 0;
     for (size_t i = 0; i < CXWL_DEPTH_WIDTH * CXWL_DEPTH_HEIGHT; ++i) if (points[i].z_m > 0) ++count;
+    if (!count) sample_depth_help();
     FILE *ply = open_output(cloud_path);
     if (!ply) { perror("cloud.ply"); sample_file_help(); return 0; }
     fprintf(ply, "ply\nformat ascii 1.0\ncomment coordinates in metres\nelement vertex %zu\n"

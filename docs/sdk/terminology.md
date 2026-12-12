@@ -11,7 +11,8 @@
 | 径向距离 / Radial distance | 从 ToF 传感器沿该像素射线到目标的距离，单位米；不等同于光轴 Z。 |
 | F6 标定 / Calibration preset F6 | 六档共用的配套相机几何与视场校正方案代号。 |
 | `dtof_fov_correction` | 诊断元数据中的 ToF 视场校正选择值；本产品为 6，对应 F6。应用无需自行传板端参数。 |
-| SNR / Signal-to-noise ratio | 传感器报告的首峰信噪比。使用同帧质量图时，按像素检查 `valid_mask` 为 1 且径向距离大于 0。 |
+| SNR / Signal-to-noise ratio | 传感器报告的首峰信噪比。 |
+| 可用测距点 | 径向距离为有限正数。同帧有效位图可用时，还须满足 `valid_mask` 为 1。 |
 | 采集代次 / Capture generation | 区分重新启动／恢复前后的采集；配合 `session_epoch` 拒绝旧帧。 |
 | 原视频 / Camera video | 板端发送 H.265，SDK 主机解码为 RGB8；与深度为独立数据流。 |
 

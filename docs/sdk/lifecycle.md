@@ -20,7 +20,9 @@
 
 ### 停止与释放
 
-需要保留会话以便稍后继续采集时，调用 `CxwlDepth_Stop`。该调用会取消尚未执行的启动请求。等状态达到 `CXWL_DEPTH_STATE_STOPPED` 后，已准备就绪的设备可再次调用 `CxwlDepth_Start`。设备尚未准备时，`CxwlDepth_Start` 返回 `CXWL_DEPTH_DEVICE_NOT_FOUND`。
+需要暂停采集时，调用 `CxwlDepth_Stop`。该调用会取消尚未执行的启动请求，保留会话、回调和已选档位。等到 `state == CXWL_DEPTH_STATE_STOPPED` 且 `busy == 0`，再调用 `CxwlDepth_Start`。设备尚未准备时会返回 `CXWL_DEPTH_DEVICE_NOT_FOUND`。
+
+稳定出流时重复调用 `CxwlDepth_Start` 返回 `CXWL_DEPTH_OK`，保留当前帧和 `session_epoch`。启动、切档、恢复或停采尚未完成时，请继续派发事件，等状态稳定后再操作。需要主动重启采集时，在会话空闲后调用 `CxwlDepth_Reconnect`。
 
 结束使用时，`CxwlDepth_Close` 和 `CxwlDepth_Disconnect` 都能停止采集并释放会话。对同一句柄选择一个释放入口。返回 `CXWL_DEPTH_BUSY` 时，保留句柄和回调上下文，继续派发事件并在创建会话的线程重试。返回 `CXWL_DEPTH_OK` 后立即清空所存句柄，同一旧句柄不得再次传入 SDK。
 
@@ -30,7 +32,9 @@
 
 ## 目标和策略
 
-`CxwlDepth_ConnectWithOptions` 的选项仅作用于本次请求。指定一台已登记设备时，将 `target` 设为 `CXWL_DEPTH_TARGET_SAVED`，将 `device_id_utf8` 设为登记列表的 `id`。只使用已登记设备时选用 `CXWL_DEPTH_CONNECT_SAVED_ONLY`。需要在接入时核验预装服务并登记时选用 `CXWL_DEPTH_CONNECT_PREPARE`。连接刚检查过的 USB 相机时，将 `target` 设为 `CXWL_DEPTH_TARGET_USB` 并传入同一管理器签发的有效 `usb_check_id`。SDK 在登记前再次核对实物。
+`CxwlDepth_Open` 创建的新会话从 `CXWL_DEPTH_BOARD`（48×32 普通档）开始。`CxwlDepth_Connect` 和 `CxwlDepth_ConnectWithOptions` 按传入的 SDK 档位启动。连接和 `CxwlDepth_SetMode` 选择的档位只在当前会话内生效。应用需要在下次启动时沿用档位，可自行保存并在连接时传入。
+
+指定一台已登记设备时，将 `target` 设为 `CXWL_DEPTH_TARGET_SAVED`，将 `device_id_utf8` 设为登记列表的 `id`。只使用已登记设备时选用 `CXWL_DEPTH_CONNECT_SAVED_ONLY`。需要在接入时核验预装服务并登记时选用 `CXWL_DEPTH_CONNECT_PREPARE`。连接刚检查过的 USB 相机时，将 `target` 设为 `CXWL_DEPTH_TARGET_USB` 并传入同一管理器签发的有效 `usb_check_id`。SDK 在登记前再次核对实物。停止会话、切换设备、修改登记库或重新插拔相机后，请重新扫描并使用新 ID。
 
 应用已打开设备管理器时，通过 `CxwlDepth_Connect` 或 `CxwlDepth_ConnectWithOptions` 创建采集会话。`CxwlDepth_ConnectWithOptions` 此时沿用管理器的路径，两个路径选项须为 `NULL`。`CxwlDepth_SetConnectionTarget` 为下一次 `CxwlDepth_Connect` 指定一次性目标。`Connect` 返回 OK 即消耗该目标，即使后续异步启动失败。同步拒绝时仍保留目标。显式 `ConnectWithOptions` 只使用传入的选项，保留管理器待用目标。`CxwlDepth_SelectDevice` 接受登记列表返回的 ID，并在会话停止且空闲时切换设备。
 
@@ -70,7 +74,9 @@ Subscribe 提供图像帧，SubscribeEx 还提供深度帧对应的 SNR 和有�
 
 `cxwl::Session` / `cxwl::Manager` 在创建线程拥有句柄，`get()` 返回供 C API 借用的句柄。构造前准备好回调上下文，并使回调上下文活到句柄关闭成功。拥有者固定在创建线程，禁止复制和移动。独立程序在该线程析构时派发事件直到关闭完成。先关闭采集会话，再关闭借出该会话的管理器。Qt 应用关闭返回 BUSY 时保留拥有者对象，由事件循环继续派发并重试 `try_close()`。Qt 窗口收到关闭请求时调用 `try_close()`，返回 false 则暂缓销毁窗口，在下一轮定时器或事件循环重试，返回 true 后再销毁拥有者和回调上下文。析构必须在所有者线程、回调之外执行，遇到无法安全完成的关闭会终止进程。
 
-`cxwl::Error::code` 是本次调用结果，`info` 保留线程最近的 `CxwlDepthErrorInfo`。两个错误码不同时，异常文本会标明前一次错误的来源。`cxwl::check(result, session)` 在可查询会话时额外保存 `session_status`，其中包含状态、错误类别和连接阶段。`DepthFrame` 和 `VideoFrame` 拥有回调帧的图像及字符串副本。`Image` 接受 data 为空且宽高均为 0 的空图像。`project()` 接受 8×8、16×16 或 48×32 米制径向深度图。
+`cxwl::Error::code` 是本次调用结果，`info` 保留线程最近的 `CxwlDepthErrorInfo`。两个错误码不同时，异常文本会标明前一次错误的来源。`cxwl::check(result, session)` 在可查询会话时额外保存 `session_status`，其中包含状态、错误类别和连接阶段。`DepthFrame` 和 `VideoFrame` 拥有回调帧的图像及字符串副本。`Image` 接受 data 为空且宽高均为 0 的空图像。
+
+在深度回调内对原始帧调用 `auto cloud = cxwl::frame_point_cloud(*frame)`，获取板端同帧 XYZ 视图。异步处理时，在回调返回前使用 `cxwl::Image xyz(cloud.image)` 复制像素，并单独保存档位、坐标系和帧标识。只保留径向深度副本无法还原板端点云。
 
 ## ABI v3 迁移
 

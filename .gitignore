@@ -4,6 +4,7 @@
 /build/
 /.vs/
 /private_build/
+/.sdk-local-checks/
 /config/*
 !/config/first-run-settings.ini
 /QtDevelopment.local.props

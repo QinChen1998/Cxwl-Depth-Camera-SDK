@@ -1,8 +1,8 @@
-# CXWL Depth Camera SDK 3.1.1 · Windows x64
+# CXWL Depth Camera SDK 3.1.2 · Windows x64
 
-本版使用 SDK 3.1.1、ABI v3，配套预装 `1.0.0-preview.3-usb-direct` 服务的相机。SDK 经 USB RNDIS 网卡使用 CX2 TCP 8943。
+本版使用 SDK 3.1.2、ABI v3，配套预装 `1.0.0-preview.3-usb-direct` 服务的相机。SDK 经 USB RNDIS 网卡使用 CX2 TCP 8943。
 
-C/C++ 共用一个 DLL、导入库和 ABI v3。C++ 可使用 DepthSdk.hpp 的辅助类型。SDK 3.1.1 提供 46 个公开函数以及 8×8、16×16、48×32 米制深度和原视频回调。每个进程使用一个采集会话。调用 `CxwlDepth_Connect` 或 `CxwlDepth_SetMode` 时传入相应 SDK 模式常量。 [六档模式值与厂商测距范围](sdk/specifications.md#原生深度档位与测距范围) · [API 参考](DEPTH_SDK_API_REFERENCE.md)
+C/C++ 共用一个 DLL、导入库和 ABI v3。C++ 可使用 DepthSdk.hpp 的辅助类型。SDK 3.1.2 提供 46 个公开函数以及 8×8、16×16、48×32 米制深度和原视频回调。每个进程使用一个采集会话。调用 `CxwlDepth_Connect` 或 `CxwlDepth_SetMode` 时传入相应 SDK 模式常量。 [六档模式值与厂商测距范围](sdk/specifications.md#原生深度档位与测距范围) · [API 参考](DEPTH_SDK_API_REFERENCE.md)
 
 ## 连接与断开
 
@@ -22,7 +22,7 @@ C/C++ 共用一个 DLL、导入库和 ABI v3。C++ 可使用 DepthSdk.hpp 的辅
 
 接入一台相机即可完成常规验证。需要按登记 ID 选机时，使用设备管理示例的 `connect-saved ID`。 [USB 登记与选机](sdk/usb.md)
 
-可选的状态回调报告状态变化和帧失效。对 `CxwlDepth_Connect` 返回的会话调用 `CxwlDepth_GetState`，可读取 `connecting`、`connected`、`reconnecting`、`error` 或 `disconnecting`。收到 `error` 时，通过 `error` 字段区分 USB 准备失败（`usb_setup_failed`）、板端文件待修复（`board_files_required`）或采集失败（`capture_failed`）。USB 准备或板端文件失败时可检查 USB 连接后重试。状态 JSON 长度包含结尾的 NUL，可先传空缓冲区获取所需长度。
+可选的状态回调报告状态变化和帧失效。使用 `CxwlDepth_GetSessionStatus` 查询 `state` 和 `error_category`。状态达到 `CXWL_DEPTH_STATE_STREAMING` 时，视频和深度都已出帧。出现 `CXWL_DEPTH_STATE_ERROR` 时，用 `CxwlDepth_GetStateAlloc` 读取诊断快照，按[错误类别](sdk/errors.md)处理。成功返回的 JSON 长度包含末尾 NUL，使用后调用一次 `CxwlDepth_FreeJson` 释放。
 
 ## 帧
 
@@ -34,6 +34,8 @@ C/C++ 共用一个 DLL、导入库和 ABI v3。C++ 可使用 DepthSdk.hpp 的辅
 | 板端普通和高精度 | 8×8、16×16 或 48×32 小端 float32 米制径向距离。按帧给出的宽、高和行跨度读取，使用板端单调时间戳。无效值为 0。 |
 
 原视频和深度共享会话代次。各档均输出原始测距，元数据中的 `interpolation` 为 `false`。`CxwlDepth_SubscribeEx` 的 SNR 和有效位图与该深度帧尺寸相同。应用在切档或会话代次变化时按新帧尺寸重建缓冲区。
+
+**有视频但测不到距离时**，先把镜头对准 1 米内、能覆盖画面中心的静止物体，运行 `Example/bin/CxwlDepthQuality.exe` 查看可用点数。目标过远可能导致缺测。每个测距点须有有限且大于 0 的径向距离，同帧有效位图可用时还须满足 `valid_mask` 为 1。
 
 在深度回调中调用 `CxwlDepth_GetFramePointCloud` 读取板端同帧 XYZ。需要异步保存时按行复制 XYZ 图像和帧元数据。仅有径向深度副本无法导出点云。
 
@@ -48,8 +50,8 @@ C/C++ 共用一个 DLL、导入库和 ABI v3。C++ 可使用 DepthSdk.hpp 的辅
 | 操作 | 公开接口 |
 | --- | --- |
 | 打开、关闭设备管理 | `CxwlDepth_OpenDeviceManager`、`CxwlDepth_CloseDeviceManager` |
-| 列表、切换、移除 | `CxwlDepth_ListSavedDevices`、`CxwlDepth_SetActiveDevice`、`CxwlDepth_RemoveSavedDevice` |
-| 检查 USB、读取进度和确认结果 | `CxwlDepth_ScanUsb`、`CxwlDepth_GetDeviceManagerState` |
+| 列表、切换、移除 | `CxwlDepth_ListSavedDevicesAlloc`、`CxwlDepth_SetActiveDevice`、`CxwlDepth_RemoveSavedDevice` |
+| 检查 USB、读取进度和确认结果 | `CxwlDepth_ScanUsb`、`CxwlDepth_GetManagerStatus`、`CxwlDepth_GetDeviceManagerStateAlloc` |
 | 指定下次连接目标 | `CxwlDepth_SetConnectionTarget`，随后调用 `CxwlDepth_Connect` |
 | 运行期间切换分辨率或精度档位 | `CxwlDepth_SetMode` |
 | 在现有会话内立即重连 | `CxwlDepth_Reconnect` |
@@ -80,9 +82,9 @@ cmake --build ../cxwl-example-build --config Release
 
 ## 会话控制与数据读取
 
-调用 `CxwlDepth_Stop` 可停采并保留会话。通过 `CxwlDepth_GetSessionStatus` 确认状态达到 `CXWL_DEPTH_STATE_STOPPED` 后，可对已就绪的设备再次调用 `CxwlDepth_Start`。`CxwlDepth_Close` 和 `CxwlDepth_Disconnect` 都能停采并释放会话，返回 `CXWL_DEPTH_BUSY` 时继续派发事件并重试。
+调用 `CxwlDepth_Stop` 可停采并保留会话和档位。通过 `CxwlDepth_GetSessionStatus` 确认状态达到 `CXWL_DEPTH_STATE_STOPPED` 且 `busy == 0` 后，可对已就绪的设备再次调用 `CxwlDepth_Start`。稳定出流时重复启动会保留当前采集代次，主动重启请调用 `CxwlDepth_Reconnect`。`CxwlDepth_Close` 和 `CxwlDepth_Disconnect` 都能停采并释放会话，返回 `CXWL_DEPTH_BUSY` 时继续派发事件并重试。新建的 `CxwlDepth_Open` 会话从 48×32 普通档开始。
 
-包含 size 字段的输入选项和输出结构体须先清零，再设置 size=sizeof(结构体类型)；连接选项的 abi_version 设置为 CXWL_DEPTH_ABI_VERSION。业务状态判断使用 GetSessionStatus／GetManagerStatus，详细诊断通过 GetState／GetDeviceManagerState 的 JSON 输出读取。SubscribeEx 提供同帧的 SNR／valid 图，与 Subscribe 互相替换；帧数据仍只有回调有效期。
+包含 `size` 字段的输入选项和输出结构体须先清零，再设置 `size=sizeof(结构体类型)`。连接选项的 `abi_version` 设置为 `CXWL_DEPTH_ABI_VERSION`。业务状态判断使用 `GetSessionStatus` 和 `GetManagerStatus`。详细诊断使用 `GetStateAlloc` 和 `GetDeviceManagerStateAlloc`，所有 `*Alloc` 查询取得的快照都须用 `CxwlDepth_FreeJson` 释放。`SubscribeEx` 提供同帧的 SNR 和有效位图，与 `Subscribe` 互相替换。帧数据仅在回调期间有效。
 
 ## 配套文档
 
@@ -94,4 +96,4 @@ cmake --build ../cxwl-example-build --config Release
 
 旧版客户端须使用 ABI v3 头文件、导入库及配套 DLL 重新编译。[迁移说明](sdk/lifecycle.md#abi-v3-迁移)
 
-SDK/bin 集中保存运行依赖，Example/bin 包含八个启动器。部署可选择 MINIMAL（查询／保存已有 XYZ）、STANDARD（完整 C/C++ 采集，默认）或 FULL（含 Viewer 界面依赖）。安装工程提供 install(EXPORT)，标准配置目录为 share/CxwlDepthSdk。vcpkg 和 Conan 配方位于 Integration。 [详细构建步骤](sdk/build.md)
+`SDK/bin` 集中保存运行依赖，`Example/bin` 包含七个控制台示例、Viewer 和 RGB 配准示例共九个启动器。部署可选择 MINIMAL（查询／保存已有 XYZ）、STANDARD（完整 C/C++ 采集，默认）或 FULL（含 Viewer 界面依赖）。安装工程提供 install(EXPORT)，标准配置目录为 share/CxwlDepthSdk。vcpkg 和 Conan 配方位于 Integration。 [详细构建步骤](sdk/build.md)

@@ -1,5 +1,5 @@
 #include "DepthSdk.h"
-#include "../tools/rv_capture/Contract.h"
+#include "../sensors/RvImagingSchemes.h"
 #include <QDataStream>
 #include <QSaveFile>
 #include <QtEndian>
@@ -15,8 +15,10 @@ CxwlDepthResult cxwlDepthWritePointCloudPly(const CxwlDepthFrame *frame, const c
     std::array<CxwlDepthPoint, CXWL_DEPTH_WIDTH * CXWL_DEPTH_HEIGHT> points;
     const auto &image = frame->image;
     if (frame->stream == CXWL_DEPTH_STREAM_POINT_CLOUD && frame->coordinate == CXWL_DEPTH_COORDINATE_SENSOR_XYZ) {
-        if (!image.data || image.pixel_format != CXWL_DEPTH_PIXEL_XYZ_F32_LE
-            || !RvCaptureContract::supportsProductGrid(image.width, image.height)) return CXWL_DEPTH_INVALID_ARGUMENT;
+        const auto *scheme = RvDtofCandidates::schemeForSdkMode(frame->mode);
+        if (!scheme || !image.data || image.pixel_format != CXWL_DEPTH_PIXEL_XYZ_F32_LE
+            || image.width != uint32_t(RvCaptureContract::columns(scheme->boardMode))
+            || image.height != uint32_t(RvCaptureContract::rows(scheme->boardMode))) return CXWL_DEPTH_INVALID_ARGUMENT;
         const uint32_t rowBytes = image.width * sizeof(CxwlDepthPoint);
         if (image.row_stride_bytes < rowBytes
             || image.byte_count < uint64_t(image.height-1) * image.row_stride_bytes + rowBytes) return CXWL_DEPTH_INVALID_ARGUMENT;

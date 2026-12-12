@@ -6,12 +6,20 @@
 | 点云 | GetFramePointCloud 返回与深度同尺寸、同序号、同时间戳的板端 XYZ。每像素 12 字节，小端 float32，缺测为 (0,0,0) |
 | 视频 | 2304×1296，RGB8；按 row_stride_bytes 读取 |
 | SNR | SubscribeEx 的 U8 图，传感器首峰 SNR，不是概率 |
-| 有效图 | SubscribeEx 的 U8 图，0 无效、1 有效，与深度同序号和采集代次 |
+| 有效位图 | SubscribeEx 的 U8 原始有效位，与深度同序号和采集代次。0 表示无效，1 仍须检查距离 |
 | 时间 | 视频为主机单调时钟，深度为板端单调时钟，不可直接相减 |
 
 帧回调借出的 `image.data`、`device_id_utf8`、`capture_generation_utf8`、`metadata_json_utf8` 及扩展质量图在回调返回时失效。延后使用时按行复制像素，并复制所需字符串。`*Alloc` 查询另行分配的快照可在句柄关闭后读取，最后调用 `CxwlDepth_FreeJson`。`CxwlDepthQuality` 示例演示把距离、SNR 和有效位复制到调用方缓冲区。
 
 SDK 通过帧回调分别提供深度和视频数据，帧类型由 stream 字段标识。以帧中的 `image.width`、`image.height` 和 `image.row_stride_bytes` 读取像素。GetCapabilities 返回本 SDK 支持的六档模式。GetCapabilities 的 synchronized_rgb_depth 为 0。停止、换设备、换档和恢复会使此前的帧失效。收到清除事件或 `session_epoch` 变化时丢弃旧缓存。`capture_generation_utf8` 是不透明 UTF-8 标识，复制后按字节判等。同一代次内按 `stream` 分开比较 `sequence`，视频和深度各自编号。
+
+## 如何判断测距点可用
+
+`STREAMING` 和 `depth_available` 表示已收到对应的数据帧。即使整帧距离都是 0，深度帧也可能正常到达。板端的 `valid_mask` 为 1 时，距离仍可能是缺测值 0，对应的 XYZ 为 (0, 0, 0)。
+
+逐行读取深度和有效位图，分别使用各自的 `row_stride_bytes`。对同一帧、同一像素，先检查 `isfinite(depth_m) && depth_m > 0`。同帧有效位图可用时，还须满足 `valid_mask == 1`。有效位图为空时跳过该平面，不能沿用上一帧的有效位。SNR 可用于进一步筛选。
+
+如果视频正常但深度全为 0 或可用点很少，先将镜头对准 **1 米内、能覆盖画面中心的静止物体**，观察连续几帧。目标过远可能导致缺测，尤其在 48×32 或 16×16 高精度档。可切换到同分辨率普通档复查。
 
 ## 标定与点云
 
@@ -40,6 +48,8 @@ if (frame->stream == CXWL_DEPTH_STREAM_DEPTH &&
 在深度回调中调用 `CxwlDepth_SavePointCloudPly(frame, path_utf8)`，即可将板端同帧 XYZ 同步写成一个 PLY 文件。六个采集档位均可导出。路径用 UTF-8，父目录须已存在。成功写入会替换同名文件。C++ 对应函数为 `cxwl::save_point_cloud_ply(*frame, path_utf8)`。
 
 连续录制时给每帧分配独立文件名。要录制 10 秒，可在应用中启动单调计时器，在回调内按行复制 XYZ，并保留网格、档位、采集代次、帧号、时间戳和时钟域。后台线程使用这些副本写盘。满 10 秒时停止加入新帧，等已入队的帧写完即可。C++ 可用 `cxwl::Image(view.image)` 复制回调内的像素。
+
+传入自有点云副本时，`mode` 须保留原帧的 SDK 档位（1–6）。档位未知或与图像尺寸不符时，保存函数返回 `CXWL_DEPTH_INVALID_ARGUMENT`，已有文件保持不变。全缺测的合法帧会生成零顶点 PLY。
 
 @anchor sdk_recorded_ply
 ### 读取录制的 PLY 文件

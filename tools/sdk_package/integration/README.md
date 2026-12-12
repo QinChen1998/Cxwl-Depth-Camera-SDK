@@ -1,12 +1,12 @@
 # 安装、重定位与包管理
 
-本版本为 3.1.1 / ABI v3。ABI v1、v2 应用须使用本包头文件及导入库重新编译，再部署配套 DLL 和运行依赖。 [迁移说明](../Doc/api/Chinese/API_REFERENCE.md#abi-v3-迁移)
+本版本为 3.1.2 / ABI v3。ABI v1、v2 应用须使用本包头文件及导入库重新编译，再部署配套 DLL 和运行依赖。 [迁移说明](../Doc/api/Chinese/API_REFERENCE.md#abi-v3-迁移)
 
 ## 三种部署档位
 
 | PROFILE | 用途 |
 |---|---|
-| MINIMAL | 版本／能力查询、离线投影、JSON 和已登记档案查询。 |
+| MINIMAL | 版本、能力、JSON 和已登记档案查询，保存已有的 XYZ 点云副本。 |
 | STANDARD | 默认部署档位。完整 C/C++ 采集，包含媒体解码与设备安全通信。 |
 | FULL | STANDARD 加 Qt Widgets／SVG、平台插件和 Viewer 显示资源。 |
 
@@ -33,7 +33,7 @@ install(TARGETS app RUNTIME DESTINATION bin)
 cxwl_install_runtime(DESTINATION bin PROFILE STANDARD)
 ~~~
 
-离线查询与投影选择 MINIMAL，深度／视频采集选择 STANDARD，需要 Viewer 界面依赖时选择 FULL。降档时使用新的输出目录。默认部署会更新目标目录中的同名 SDK 依赖。要放入单独的子目录，可用 `cxwl_deploy_runtime(app PROFILE STANDARD DESTINATION cxwl-runtime)`。直接链接的应用需在进程启动前配置 DLL 搜索路径。同一进程中已有不同版本的 Qt 时，可由独立进程承载采集。
+离线查询与保存已有 XYZ 选择 MINIMAL，深度／视频采集选择 STANDARD，需要 Viewer 或配准示例的界面依赖时选择 FULL。板端 XYZ 须在深度回调内用 `CxwlDepth_GetFramePointCloud` 取得。独立配准示例的 `--project` 将已有 XYZ 投影到 RGB 图像。降档时使用新的输出目录。默认部署会更新目标目录中的同名 SDK 依赖。要放入单独的子目录，可用 `cxwl_deploy_runtime(app PROFILE STANDARD DESTINATION cxwl-runtime)`。直接链接的应用需在进程启动前配置 DLL 搜索路径。同一进程中已有不同版本的 Qt 时，可由独立进程承载采集。
 
 ## vcpkg 本地 overlay
 
@@ -82,6 +82,6 @@ conan profile detect
 conan create Integration/conan -s build_type=Release -o "&:runtime_profile=STANDARD"
 ~~~
 
-将 `cxwl-depth-sdk/3.1.1` 加入应用的 requires，使用 CMakeToolchain 和 CMakeDeps。Conan 配方固定为 Windows x64、MSVC 与动态 Release CRT（/MD）。Debug 或其他 CRT 配置会得到明确错误。可将 `runtime_profile` 改为 MINIMAL 或 FULL，并使用已安装的 `cxwl_deploy_runtime`／`cxwl_install_runtime` 随应用部署运行依赖和许可材料。
+将 `cxwl-depth-sdk/3.1.2` 加入应用的 requires，使用 CMakeToolchain 和 CMakeDeps。Conan 配方固定为 Windows x64、MSVC 与动态 Release CRT（/MD）。Debug 或其他 CRT 配置会得到明确错误。可将 `runtime_profile` 改为 MINIMAL 或 FULL，并使用已安装的 `cxwl_deploy_runtime`／`cxwl_install_runtime` 随应用部署运行依赖和许可材料。
 
 安装目标规则参照 [CMake install](https://cmake.org/cmake/help/v3.21/command/install.html)；本地 overlay 参照 [vcpkg 文档](https://learn.microsoft.com/en-us/vcpkg/concepts/overlay-ports)，预置 CMake 配置的 Conan 接入参照 [CMakeDeps 文档](https://docs.conan.io/2/reference/tools/cmake/cmakedeps.html)。

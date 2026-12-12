@@ -24,6 +24,16 @@
 | BOARD_FILES (2) | 板端文件需要修复 | 先 Disconnect 至 OK，再 MaintainBoardFiles(BOARD_REPAIR)，等待维护结果后连接 |
 | CAPTURE (3) | 采集启动、视频或深度恢复失败 | 保存 GetStateAlloc 快照，确认网络和供电，再在空闲后 Reconnect |
 
+## 有视频但测不到距离
+
+先确认 `depth_available` 为 1，或已进入深度帧回调。若已收到深度帧但可用点很少，请将镜头对准 1 米内、能覆盖画面中心的静止物体，再观察连续几帧。目标过远可能没有有效返回。也可切换到同分辨率的普通档复查。
+
+按像素统计有限且大于 0 的径向距离。同帧 `valid_mask` 可用时，还要检查对应位置的有效位为 1。只统计有效位会把部分零距离像素计入测距结果。如果一直收不到深度帧，请检查订阅、事件派发和会话错误类别。
+
+## 登记实例不匹配
+
+仅使用已登记档案连接时，若相机的设备实例与档案不符，`GetSessionStatus` 返回 `CXWL_DEPTH_ERROR_USB` 类别。用 `CxwlDepth_GetStateAlloc` 查看 `usb_error`。核对机身序号，重新扫描并确认登记，刷新设备列表后使用新 ID 连接。
+
 ## 设备故障恢复
 
 设备报告故障且重连未恢复时，使用 CxwlDepth_RecoverDevice。Viewer 的“设备管理 → 恢复设备”和 C 示例的 recover 命令使用同一接口。

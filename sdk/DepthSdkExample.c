@@ -4,11 +4,15 @@
  * All SDK calls stay on this thread; no Qt development environment is needed. */
 #include "DepthSdk.h"
 #include "SampleSupport.h"
-typedef struct Capture { int video_received, depth_received; } Capture;
+typedef struct Capture { uint64_t epoch; int video_received, depth_received; } Capture;
 static void CXWL_DEPTH_CALL on_frame(void *user, const CxwlDepthFrame *frame)
 {
     Capture *capture = (Capture *)user;
     const CxwlDepthImage *image = &frame->image;
+    if (capture->epoch != frame->session_epoch) {
+        capture->epoch = frame->session_epoch;
+        capture->video_received = capture->depth_received = 0;
+    }
     if (frame->stream == CXWL_DEPTH_STREAM_VIDEO && !capture->video_received) {
         printf("视频 / Video: %u x %u RGB8\n", image->width, image->height); capture->video_received = 1;
     } else if (frame->stream == CXWL_DEPTH_STREAM_DEPTH && !capture->depth_received) {
@@ -23,7 +27,8 @@ static int wait_frames(CxwlDepthSession *session, Capture *capture)
     while (sample_now_ms() < deadline) {
         CxwlDepthSessionStatus status = {0};
         if (!sample_poll_status(session, &status)) return 0;
-        if (capture->video_received && capture->depth_received) return 1;
+        if (status.state == CXWL_DEPTH_STATE_STREAMING && status.session_epoch == capture->epoch
+            && capture->video_received && capture->depth_received) return 1;
         sample_capture_progress(&status, &previous_stage);
     }
     fputs("等待两条流超时 / Timed out waiting for both streams.\n", stderr); return 0;

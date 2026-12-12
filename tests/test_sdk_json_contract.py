@@ -21,7 +21,22 @@ def run(dll_path, schemas, output, selftests=()):
     samples = json.loads((schemas / 'samples.json').read_text(encoding='utf-8'))
     for name, sample in samples.items():
         validators[name.split('_')[0]].validate(sample)
-    assert not validators['GetState'].is_valid({**samples['GetState_Connect'], 'mode': 24})
+    for invalid in (-1, 0, 7, 24, 25, 30, 31, 32, 33, '3', None):
+        assert not validators['GetState'].is_valid({**samples['GetState_Connect'], 'mode': invalid})
+    for field, invalid in [('modes', [1, 2, 3]), ('supported_modes', [1, 24])]:
+        assert not validators['ListDevices'].is_valid([{**samples['ListDevices'][0], field: invalid}])
+    presets = [(48, 32, 11, 24), (48, 32, 12, 25), (8, 8, 0, 30),
+               (8, 8, 2, 31), (16, 16, 5, 32), (16, 16, 6, 33)]
+    for index, (w, h, sensor, board) in enumerate(presets):
+        metadata = dict(samples['FrameMetadata'], width=w, height=h, dtof_width=w, dtof_height=h,
+                        dtof_bytes=w*h*4, sensor_mode=sensor, candidate_mode=board)
+        validators['FrameMetadata'].validate(metadata)
+        # Flip just one field, including the precision preset on the same grid.
+        other_w, other_h, _, _ = presets[(index + 2) % len(presets)]
+        _, _, other_sensor, other_board = presets[index ^ 1]
+        for key, value in dict(width=other_w, height=other_h, dtof_width=other_w, dtof_height=other_h,
+                               dtof_bytes=other_w*other_h*4, sensor_mode=other_sensor, candidate_mode=other_board).items():
+            assert not validators['FrameMetadata'].is_valid({**metadata, key: value}), (board, key)
     assert not validators['GetUsbStatus'].is_valid({'state': 'idle'})
     assert not validators['FrameMetadata'].is_valid({**samples['FrameMetadata'], 'width': 640})
     for value in (2**53 - 1, 2**53, 2**53 + 1):
@@ -41,6 +56,7 @@ def run(dll_path, schemas, output, selftests=()):
     handle=c.c_void_p
     open_sdk=bind('Open',c.POINTER(Options),c.POINTER(handle))
     close=bind('Close',handle)
+    set_mode=bind('SetMode',handle,c.c_uint32)
     manager_open=bind('OpenDeviceManager',c.POINTER(Options),handle,handle,c.POINTER(handle))
     manager_close=bind('CloseDeviceManager',handle)
     functions={n:bind(n,handle,handle,c.POINTER(c.c_uint32)) for n in
@@ -64,6 +80,9 @@ def run(dll_path, schemas, output, selftests=()):
     observed={}
     try:
         for name in ('ListDevices','GetState','GetUsbStatus'): observed[name]=read(name,session)
+        for mode in range(1, 7):
+            assert set_mode(session, mode) == 0
+            assert read('GetState', session)['mode'] == mode
     finally: assert close(session)==0
     manager=handle()
     assert manager_open(c.byref(options),None,None,c.byref(manager))==0
