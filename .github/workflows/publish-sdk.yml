@@ -1,14 +1,22 @@
-name: 发布 Windows SDK
+name: 发布三平台 SDK
 
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: SDK 版本标签，例如 v3.0.0
+      source_commit:
+        description: 已验收发布包对应的 main 完整提交 SHA
         required: true
         type: string
-      sha256:
-        description: 已验收 SDK ZIP 的 SHA-256
+      sha256_windows:
+        description: Windows x64 ZIP 的 SHA-256
+        required: true
+        type: string
+      sha256_x64:
+        description: Linux x64 归档的 SHA-256
+        required: true
+        type: string
+      sha256_arm64:
+        description: Linux ARM64 归档的 SHA-256
         required: true
         type: string
 
@@ -16,50 +24,74 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-sdk-release
+  group: sdk-release
   cancel-in-progress: false
 
 jobs:
   publish:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: Releases
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      SDK_TAG: ${{ inputs.tag }}
-      SDK_SHA256: ${{ inputs.sha256 }}
+      SOURCE_COMMIT: ${{ inputs.source_commit }}
+      SHA256_WINDOWS: ${{ inputs.sha256_windows }}
+      SHA256_X64: ${{ inputs.sha256_x64 }}
+      SHA256_ARM64: ${{ inputs.sha256_arm64 }}
     steps:
-      - name: 校验并发布已审批草稿
+      - name: 核对三平台归档及校验文件并发布已审批的草稿
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$SDK_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$SDK_SHA256" =~ ^[0-9a-f]{64}$ ]]
-          product=$(gh api "repos/$GH_REPO/contents/sdk/product.json?ref=$GITHUB_SHA" --jq '.content' | base64 --decode)
-          jq -e --arg tag "$SDK_TAG" '.display_version == $tag' <<< "$product"
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ && "$SOURCE_COMMIT" == "$GITHUB_SHA" ]]
+          [[ "$SHA256_WINDOWS" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$SHA256_X64" =~ ^[0-9a-f]{64}$ && "$SHA256_ARM64" =~ ^[0-9a-f]{64}$ ]]
+          product=$(gh api "repos/$GH_REPO/contents/sdk/product.json?ref=$SOURCE_COMMIT" --jq '.content' | base64 --decode)
+          version=$(jq -er '.sdk_version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' <<< "$product")
+          [[ $(jq -r '.display_version' <<< "$product") == "v$version" ]]
+          tag="v$version"
+          prefix="Cxwl-Depth-Camera-SDK-$tag"
+          windows_archive="$prefix-windows-x64.zip"
+          x64_archive="$prefix-linux-x64.tar.gz"
+          arm64_archive="$prefix-linux-arm64.tar.gz"
+          names=$(jq -cn --arg win "$windows_archive" --arg x64 "$x64_archive" --arg arm64 "$arm64_archive" \
+            '[$win, $x64, $arm64] | map(., (. + ".sha256")) | sort')
 
           draft=$(gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" |
-            jq -ce --arg tag "$SDK_TAG" 'add | map(select(.tag_name == $tag)) | select(length == 1) | .[0] | select(.draft)')
-          [[ $(jq -r '.target_commitish' <<< "$draft") == "$GITHUB_SHA" ]]
+            jq -ce --arg tag "$tag" 'add | map(select(.tag_name == $tag)) | select(length == 1) | .[0] | select(.draft)')
+          [[ $(jq -r '.target_commitish' <<< "$draft") == "$SOURCE_COMMIT" ]]
           release_id=$(jq -r '.id' <<< "$draft")
-          name="Cxwl-Depth-Camera-SDK-$SDK_TAG-windows-x64.zip"
-          assets=$(jq -ce --arg name "$name" '
-            .assets | select(length == 2) |
-            select(all(.[]; .state == "uploaded")) |
-            select((map(.name) | sort) == [$name, ($name + ".sha256")])' <<< "$draft")
-          zip_asset=$(jq -r --arg name "$name" '.[] | select(.name == $name) | .id' <<< "$assets")
-          checksum_asset=$(jq -r --arg name "$name.sha256" '.[] | select(.name == $name) | .id' <<< "$assets")
-          gh api "repos/$GH_REPO/releases/assets/$zip_asset" -H 'Accept: application/octet-stream' > "$RUNNER_TEMP/sdk.zip"
-          actual=$(sha256sum "$RUNNER_TEMP/sdk.zip" | cut -d ' ' -f 1)
-          [[ "$actual" == "$SDK_SHA256" ]]
-          checksum=$(gh api "repos/$GH_REPO/releases/assets/$checksum_asset" -H 'Accept: application/octet-stream')
-          [[ "$checksum" == "$SDK_SHA256 *$name" ]]
 
-          if existing=$(gh api "repos/$GH_REPO/git/ref/tags/$SDK_TAG" 2>/dev/null); then
-            jq -e --arg sha "$GITHUB_SHA" '.object.type == "commit" and .object.sha == $sha' <<< "$existing"
-          fi
+          draft_assets() {
+            jq -ce --argjson names "$names" \
+              '.assets | select((map(.name) | sort) == $names and all(.[]; .state == "uploaded")) |
+               map({id, name, size, digest}) | sort_by(.id)'
+          }
+          assets=$(draft_assets <<< "$draft")
+
+          verify_archive() {
+            local archive=$1 hash=$2 marker=$3 archive_id checksum_id
+            archive_id=$(jq -r --arg name "$archive" '.[] | select(.name == $name) | .id' <<< "$assets")
+            checksum_id=$(jq -r --arg name "$archive.sha256" '.[] | select(.name == $name) | .id' <<< "$assets")
+            gh api "repos/$GH_REPO/releases/assets/$archive_id" -H 'Accept: application/octet-stream' > "$RUNNER_TEMP/$archive"
+            gh api "repos/$GH_REPO/releases/assets/$checksum_id" -H 'Accept: application/octet-stream' > "$RUNNER_TEMP/$archive.sha256"
+            cmp "$RUNNER_TEMP/$archive.sha256" <(printf '%s %s%s\n' "$hash" "$marker" "$archive")
+            (cd "$RUNNER_TEMP"; sha256sum --strict --check "$archive.sha256")
+          }
+          verify_archive "$windows_archive" "$SHA256_WINDOWS" '*'
+          verify_archive "$x64_archive" "$SHA256_X64" ' '
+          verify_archive "$arm64_archive" "$SHA256_ARM64" ' '
+
+          gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" |
+            jq -e --arg ref "refs/tags/$tag" --arg sha "$SOURCE_COMMIT" \
+              '[.[] | select(.ref == $ref)] | all(.[]; .object.type == "commit" and .object.sha == $sha)' > /dev/null
+          current=$(gh api "repos/$GH_REPO/releases/$release_id")
+          jq -e --arg tag "$tag" --arg sha "$SOURCE_COMMIT" \
+            '.draft and .tag_name == $tag and .target_commitish == $sha' <<< "$current" > /dev/null
+          [[ $(draft_assets <<< "$current") == "$assets" ]]
           gh api --method PATCH "repos/$GH_REPO/releases/$release_id" --field draft=false \
-            --raw-field "target_commitish=$GITHUB_SHA" --jq '.html_url'
+            --raw-field target_commitish="$SOURCE_COMMIT" --raw-field make_latest=true --jq '.html_url'
