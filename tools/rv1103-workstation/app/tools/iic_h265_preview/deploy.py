@@ -1,12 +1,10 @@
 """Install the packaged RV1103 preview and remember the SSH host used."""
 from hashlib import sha256
 from io import BytesIO
-from pathlib import Path
-import subprocess
 import tarfile
-from tempfile import TemporaryDirectory
 
-from .transport import BOARD_RUNTIME, HOST_APP_DIR, bus_check, deployed_host_record, ssh_options
+from .camera import RECHECK, TOF_RECHECK
+from .transport import BOARD_RUNTIME, HOST_APP_DIR, VISION, bus_check
 
 
 PAYLOAD_FILES = ("start_ipc_parameters.sh", "run_ipc_parameters.sh", "bin/tof_driver",
@@ -19,6 +17,7 @@ def build_payload():
     if HOST_APP_DIR.name == "tmf8829_host" and not soc.is_dir():
         soc = HOST_APP_DIR.parent / "RV1103_IIC双路预览交付" / "app" / payload_dir
     files = {name: (soc / name).read_bytes() for name in PAYLOAD_FILES}
+    files["start_single.sh"] = (HOST_APP_DIR / "tools/iic_h265_preview/start_single.sh").read_bytes().replace(b"\r\n", b"\n")
     manifest = "".join(f"{sha256(data).hexdigest()}  {name}\n" for name, data in files.items()).encode("ascii")
     files["SHA256SUMS"] = manifest
     payload = BytesIO()
@@ -31,16 +30,15 @@ def build_payload():
     return sha256(manifest).hexdigest(), payload.getvalue()
 
 
-def deploy_preview(host, bus):
+def deploy_preview(session, bus, modules=VISION):
     version, payload = build_payload()
-    remote = "set -eu; " + bus_check(bus) + f"""
+    if "rgb" in modules:
+        session.acquire_camera()
+    check = RECHECK if "rgb" in modules else TOF_RECHECK
+    remote = "set -eu; " + (bus_check(bus) if "tof" in modules else "") + f"""
 base={BOARD_RUNTIME}
 version={version}
-if [ -d /run/rv1103_rgb_tof_v1_3.lock ] ||
-   pidof rkipc tof_driver tof_sync_driver time_driver irq_driver algorithm_consumer preview_consumer >/dev/null; then
-    echo 'RGB or ToF is already in use' >&2
-    exit 1
-fi
+{check}
 umask 077
 mkdir -p "$base"
 mkdir "$base/.deploy-lock" || {{ echo 'Another preview deployment is running' >&2; exit 1; }}
@@ -56,6 +54,7 @@ tar -xf - -C "$stage"
 (cd "$stage" && sha256sum -c SHA256SUMS)
 sh -n "$stage/start_ipc_parameters.sh"
 sh -n "$stage/run_ipc_parameters.sh"
+sh -n "$stage/start_single.sh"
 chmod u+x "$stage/bin/tof_driver" "$stage/bin/preview_consumer"
 if [ -d "$base/$version" ]; then
     cmp "$stage/SHA256SUMS" "$base/$version/SHA256SUMS"
@@ -66,29 +65,26 @@ else
 fi
 printf '%s\\n' "$version" > "$base/.deploy-lock/active-version"
 mv -f "$base/.deploy-lock/active-version" "$base/active-version"
+echo "DEPLOYED $version"
 """
-    record = deployed_host_record(host)
-    record.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=record.parent) as temp:
-        candidate = Path(temp) / "known_hosts"
-        command = ssh_options(host, enrollment_file=candidate) + ["--", f"root@{host}", remote]
-        result = subprocess.run(command, input=payload, capture_output=True, timeout=25)
-        if result.returncode:
-            output = (result.stderr or result.stdout).decode("utf-8", errors="replace").strip()
-            raise RuntimeError(output or f"SSH 部署退出，状态 {result.returncode}")
-        if not candidate.is_file() or not candidate.stat().st_size:
-            raise RuntimeError("板端已完成部署，但 SSH 未记录主机密钥，无法确认后续预览连接。")
-        candidate.replace(record)
+    status, lines = session.run(remote, payload)
+    if status or not lines or lines[-1] != f"DEPLOYED {version}":
+        raise RuntimeError("\n".join(lines[-3:]) or f"未收到板端部署确认，SSH 状态 {status}。")
+    try:
+        session.remember_deployment()
+    except OSError as exc:
+        raise RuntimeError("文件已部署，但 Windows 无法保存 SSH 指纹，请检查用户目录权限。") from exc
     return version
 
 
-def remove_preview(host):
+def remove_preview(session):
     """Remove every version in this workstation's dedicated installation directory."""
     remote = "set -eu; " + f"""
 base={BOARD_RUNTIME}
 capture_lock=/run/rv1103_rgb_tof_v1_3.lock
 [ ! -L "$base" ] || {{ echo '部署路径是符号链接，已取消删除' >&2; exit 1; }}
 if [ ! -e "$base" ]; then echo ABSENT; exit 0; fi
+[ ! -e /run/rv1103_imu_workstation.lock ] || {{ echo 'IMU 正在使用，请先停止采集' >&2; exit 1; }}
 mkdir "$capture_lock" || {{ echo '板端采集锁已占用，请先停止预览' >&2; exit 1; }}
 trap 'rmdir "$capture_lock"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -108,10 +104,7 @@ mv "$base" "$retired/installed"
 rm -rf "$retired/installed"
 echo REMOVED
 """
-    result = subprocess.run(ssh_options(host) + ["--", f"root@{host}", remote],
-                            stdin=subprocess.DEVNULL, capture_output=True, timeout=25)
-    status = result.stdout.strip()
-    if result.returncode or status not in (b"REMOVED", b"ABSENT"):
-        message = result.stderr.decode("utf-8", errors="replace").strip()
-        raise RuntimeError(message or "未收到板端删除确认，请检查连接后重试。")
-    return status == b"REMOVED"
+    status, lines = session.run(remote)
+    if status or not lines or lines[-1] not in ("REMOVED", "ABSENT"):
+        raise RuntimeError("\n".join(lines[-3:]) or "未收到板端删除确认，请检查连接后重试。")
+    return lines[-1] == "REMOVED"

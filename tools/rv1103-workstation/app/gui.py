@@ -1,4 +1,4 @@
-"""Windows ToF + full-resolution RGB workstation, Tk/Pillow/PyAV."""
+"""RV1103 sensor workstation, Tk/Pillow/PyAV."""
 import argparse
 import csv
 from collections import deque
@@ -23,20 +23,30 @@ from alignment import DEFAULTS as ALIGN_DEFAULTS, validate as validate_alignment
 from installation import CURRENT as CURRENT_INSTALLATION, validate_profile
 from latest_value import LatestValue
 from rtsp_rgb import RtspWorker
+from imu_panel import ImuPanel
+from sensor_layout import SensorLayout
+from tools.iic_h265_preview import ssh_credentials
+from tools.iic_h265_preview.transport import VISION
+from tools.iic_h265_preview import parallel_rate
+from tri133.panel import TriPanel, TRI
 
 
-IIC_PREVIEW = "IIC 双路预览"
-SPI_PREVIEW = "SPI 双路预览"
-PREVIEW_MODES = {IIC_PREVIEW: "i2c", SPI_PREVIEW: "spi"}
+IIC_PREVIEW = "IIC 双路预览（旧板）"
+SPI_PREVIEW = "SPI 双路预览（旧板）"
+SOC_V11 = "SoC V1.1"
+MODULE_NAMES = {"tof": "ToF · SPI", "rgb": "RGB", "imu": "IMU · IIC"}
+PREVIEW_MODES = {SOC_V11: "spi", IIC_PREVIEW: "i2c", SPI_PREVIEW: "spi"}
 HTTP_CONTROL = "测距控制（HTTP）"
+SSH_ACTIONS = {"verify": "仅验证登录", "deploy": "一键部署并预览", "preview": "连接所选模块",
+               "rate": "帧率校验", "parallel_rate": "频率测试", "remove": "删除板端部署",
+               "imu_remove": "删除 IMU 部署"}
 
 
 def default_connection_mode(host, port):
     try:
-        from tools.iic_h265_preview.transport import PREVIEW_HOST, PREVIEW_KNOWN_HOSTS, deployed_host_record
-        if port == "8859" and (deployed_host_record(host).is_file() or
-                               (host == PREVIEW_HOST and PREVIEW_KNOWN_HOSTS.is_file())):
-            return IIC_PREVIEW
+        from tools.iic_h265_preview.transport import PREVIEW_HOST, deployed_host_record
+        if port == "8859" and (host == PREVIEW_HOST or deployed_host_record(host).is_file()):
+            return SOC_V11
     except (ImportError, ValueError):
         return HTTP_CONTROL
     return HTTP_CONTROL
@@ -170,7 +180,7 @@ class NetworkWorker(threading.Thread):
                         if isinstance(error, ConnectionRefusedError):
                             host, port, _ = args
                             message = (f"{host}:{port} 拒绝连接。请检查板端测距控制服务。"
-                                       f"在当前自研 RV1103 上查看 RGB 和 ToF，请选择「{IIC_PREVIEW}」。")
+                                       f"当前自研 RV1103 请使用「{SOC_V11}」。")
                     self.output.put(("error", (name, message)))
 
 
@@ -184,11 +194,21 @@ def color(value, low, high):
     return "#%02x%02x%02x" % tuple(rgb)
 
 
+def draw_sensor_failure(canvas, width, height, label, reason):
+    narrow = height < 150 or width < 240
+    canvas.create_text(width/2, height/2 - (0 if narrow else 25), text=label, fill="#ffbf69",
+                       font=("Microsoft YaHei UI", 11 if narrow else 14, "bold"))
+    if not narrow:
+        canvas.create_text(width/2, height/2 + 21, text=reason, fill="#e0eafa", justify="center",
+                           width=max(150, width - 32), font=("Microsoft YaHei UI", 10))
+
+
 class Heatmap(tk.Canvas):
     def __init__(self, parent, select, label):
         super().__init__(parent, background=COLORS["plot"], highlightthickness=0)
         self.frame = None
         self.empty_message = "等待深度数据"
+        self.empty_reason = ""
         self.values = None
         self.good = None
         self.label = label
@@ -200,6 +220,7 @@ class Heatmap(tk.Canvas):
         self.rotation = 0
         self.mirror_horizontal = False
         self.bind("<Configure>", lambda e: self.draw())
+        self.bind("<Map>", lambda e: self.draw())
         self.bind("<Button-1>", self.clicked)
 
     def clicked(self, event):
@@ -217,23 +238,29 @@ class Heatmap(tk.Canvas):
         self.draw()
 
     def draw(self):
+        if not self.winfo_viewable():
+            return
         self.delete("all")
         w, h = self.winfo_width(), self.winfo_height()
         if not self.frame:
-            self.create_oval(w/2-30, h/2-66, w/2+30, h/2-6, outline="#314665", width=2)
-            self.create_oval(w/2-13, h/2-49, w/2+13, h/2-23, outline="#4c8bdc", width=2)
-            self.create_text(w/2, h/2+17, text=self.empty_message, fill="#e0eafa", font=("Microsoft YaHei UI", 16, "bold"))
-            self.create_text(w/2, h/2+50, text="连接 RV1103，然后开始测量或接管 ToF", fill="#839ab8", font=("Microsoft YaHei UI", 10))
+            if self.empty_reason:
+                draw_sensor_failure(self, w, h, self.empty_message, self.empty_reason)
+                return
+            self.create_text(w/2, h/2, text=self.empty_message, fill="#e0eafa", font=("Microsoft YaHei UI", 13, "bold"))
+            if h > 125:
+                self.create_text(w/2, h/2+31, text="ToF   ·   深度测量", fill="#839ab8", font=("Microsoft YaHei UI", 10))
             return
         native_rows, native_cols = self.frame["rows"], self.frame["cols"]
         rows, cols = rotated_shape(native_rows, native_cols, self.rotation)
-        cell = min((w-70)/cols, (h-112)/rows)
+        compact = h < 285 or w < 300
+        cell = min((w-(14 if compact else 70))/cols, (h-(14 if compact else 112))/rows)
         if cell <= 0:
             return
-        x, y = (w-cols*cell)/2, 43
+        x, y = (w-cols*cell)/2, (h-rows*cell)/2 if compact else 43
         self.bounds = (x, y, cell)
-        self.create_text(20, 21, anchor="w", text=self.label, fill="#d5e6f8", font=("Microsoft YaHei UI", 10))
-        self.create_text(w-20, 21, anchor="e", text="%d × %d  /  LIVE" % (cols, rows), fill="#7897bd", font=("Segoe UI", 9))
+        if not compact:
+            self.create_text(20, 21, anchor="w", text=self.label, fill="#d5e6f8", font=("Microsoft YaHei UI", 10))
+            self.create_text(w-20, 21, anchor="e", text="%d × %d  /  LIVE" % (cols, rows), fill="#7897bd", font=("Segoe UI", 9))
         from PIL import Image, ImageTk
         pixels = []
         for i, value in enumerate(self.values):
@@ -263,6 +290,8 @@ class Heatmap(tk.Canvas):
         r, c = divmod(i, native_cols)
         r, c = native_to_view(r, c, native_rows, native_cols, self.rotation, self.mirror_horizontal)
         self.create_rectangle(x+c*cell, y+r*cell, x+(c+1)*cell, y+(r+1)*cell, outline="white", width=2)
+        if compact:
+            return
         bar_width = min(240, w-90)
         bar_x, bar_y = (w-bar_width)/2, y+rows*cell+16
         for step in range(80):
@@ -279,12 +308,15 @@ class RateResults(ttk.Frame):
     def __init__(self, parent):
         super().__init__(parent)
         self.cards = {}
+        self.headings = {}
         self.states = {}
         for index, (hz, heading) in enumerate(((0, "帧率校验"), (15, "48×32  ·  15 Hz"), (30, "16×16  ·  30 Hz"))):
             self.columnconfigure(index, weight=1, uniform="profile")
             card = ttk.Frame(self, style="Card.TFrame", padding=(12, 5))
             card.grid(row=0, column=index, sticky="nsew", padx=(0 if index == 0 else 6, 0))
-            ttk.Label(card, text=heading, style="MetricCaption.TLabel").pack(anchor="w")
+            caption = ttk.Label(card, text=heading, style="MetricCaption.TLabel")
+            caption.pack(anchor="w")
+            self.headings[hz] = caption, heading
             verdict = ttk.Label(card, style="Card.TLabel", font=("Microsoft YaHei UI", 14, "bold"))
             verdict.pack(anchor="w")
             detail = ttk.Label(card, style="Card.TLabel", justify="left")
@@ -301,10 +333,13 @@ class RateResults(ttk.Frame):
             description.configure(text=detail)
 
     def begin(self, bus, host):
+        for caption, heading in self.headings.values():
+            caption.configure(text=heading)
         self.current_hz = None
         self.show_status(0, "测试中", f"{bus}   {host}   {time.strftime('%H:%M:%S')}")
         for hz in (15, 30):
             self.show_status(hz, "等待测试", "")
+
 
     def board_line(self, line):
         stage = re.fullmatch(r"(?:IIC|SPI) (15|30)Hz 测试中…", line)
@@ -315,12 +350,14 @@ class RateResults(ttk.Frame):
         if line.startswith("采集异常") and self.current_hz and self.states[self.current_hz] == "通过":
             self.show_status(self.current_hz, "未完成")
             return
-        result = re.fullmatch(r"(?:IIC|SPI) (15|30)Hz \| ToF ([\d.]+) \| RGB ([\d.]+) fps \| "
+        result = re.fullmatch(r"(IIC|SPI) (15|30)Hz \| ToF ([\d.]+) \| RGB ([\d.]+) fps \| "
                               r"(\d+)组 \| 跳变 (\d+) \| 告警 (\d+) \| (通过|未通过)", line)
         if result:
-            hz, tof, rgb, pairs, gaps, warnings, verdict = result.groups()
-            self.show_status(int(hz), verdict, f"ToF {tof} Hz   ·   RGB 配对 {rgb} fps\n"
-                             f"{pairs} 组   ·   序号跳变 {gaps} 次   ·   告警 {warnings} 次")
+            bus, hz, tof, rgb, pairs, gaps, warnings, verdict = result.groups()
+            self.show_status(int(hz), verdict, f"ToF {tof} Hz   ·   RGB 配对 {rgb} Hz\n"
+                             f"配对 {pairs} 帧   ·   序号跳变 {gaps} 次   ·   告警 {warnings} 次")
+            return (f"{bus} {hz} Hz · ToF {tof} Hz · RGB 配对 {rgb} Hz · 配对 {pairs} 帧"
+                    f" · 跳变 {gaps} 次 · 告警 {warnings} 次 · {verdict}")
 
     def finish(self, error):
         for hz in (15, 30):
@@ -341,9 +378,13 @@ class App:
     def __init__(self, root, settings=None):
         self.root = root
         self.settings = settings or {}
-        root.title("TMF8829 · RGB + 深度测量工作台")
-        root.geometry("1680x980")
-        root.minsize(1120, 860)
+        root.title("RV1103 · RGB + ToF + IMU 传感器工作台")
+        root.geometry(f"{min(1680, root.winfo_screenwidth()-60)}x{min(980, root.winfo_screenheight()-100)}")
+        root.minsize(780, 530)
+        root.resizable(True, True)
+        self.dpi = max(1, float(root.tk.call("tk", "scaling")) * .75)
+        self.sidebar_preference = None
+        self.tof_size = self.rgb_size_class = None
         self.style = apply_theme(root)
         self.output = queue.Queue()
         self.worker = NetworkWorker(self.output)
@@ -370,57 +411,118 @@ class App:
         self.stop_reason = None
         self.iic_preview = None
         self.iic_next_config = None
-        self.preview_deploy_active = False
-        self.preview_remove_active = False
-        self.rate_check_active = False
+        self.ssh_action = None
+        self.ssh_closing = threading.Event()
+        self.parallel_cancel = threading.Event()
+        self.rate_job = None
+        self.rate_autostop = False
+        self.rate_errors = {}
+        self.auto_port = tk.BooleanVar(root, True)
+        self.auto_camera = tk.BooleanVar(root, True)
+        self.restore_warnings = []
         self.close_after_preview = False
         self._build()
         self.root.after(5, self._drain)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
     def _build(self):
-        outer = ttk.Frame(self.root, padding=18)
+        outer = ttk.Frame(self.root, padding=10)
         outer.pack(fill="both", expand=True)
-        heading = ttk.Frame(outer)
+        heading = self.heading = ttk.Frame(outer)
         heading.pack(fill="x")
-        ttk.Label(heading, text="TMF8829", style="Title.TLabel").pack(side="left")
-        ttk.Label(heading, text="  /  深度测量工作台", style="Muted.TLabel").pack(side="left", padx=10)
+        self.workstation_name = ttk.Label(heading, text="RV1103", style="Title.TLabel")
+        self.workstation_name.pack(side="left")
+        self.brand = ttk.Label(heading, text="  /  传感器工作台", style="Muted.TLabel")
+        self.brand.pack(side="left", padx=(8, 18))
+        self.style.configure("Pane.TButton", padding=(4, 3), font=("Microsoft YaHei UI", 9))
+        self.style.configure("Layout.TButton", padding=(7, 5), width=0, font=("Microsoft YaHei UI", 9))
+        self.style.configure("Layout.TMenubutton", padding=(7, 5), font=("Microsoft YaHei UI", 9))
+        self.style.configure("Map.TNotebook.Tab", padding=(8, 5), font=("Microsoft YaHei UI", 9))
+        self.style.configure("TNotebook.Tab", padding=(8, 5))
+        self.style.configure("TButton", padding=(9, 6), width=0)
+        self.style.configure("TCombobox", padding=(6, 4))
+        self.style.configure("TEntry", padding=(6, 5))
+        self.style.configure("MetricValue.TLabel", font=("Segoe UI", 17, "bold"))
+        self.module_bar = ttk.Frame(heading)
+        self.module_vars, self.module_checks = {}, {}
+        self.style.configure("Module.TCheckbutton", padding=(11, 6), font=("Microsoft YaHei UI", 10, "bold"))
+        self.style.map("Module.TCheckbutton", background=[("selected", "#deebff"), ("!selected", "#ffffff")],
+                       foreground=[("selected", "#145ab8"), ("!selected", "#65768c")])
+        for key, name in MODULE_NAMES.items():
+            # The current two-sensor board has no IMU. IIC3 is opt-in.
+            var = self.module_vars[key] = tk.BooleanVar(value=key in VISION)
+            toggle = ttk.Checkbutton(self.module_bar, text=name, variable=var, style="Module.TCheckbutton",
+                                     command=lambda k=key: self.select_modules(k))
+            self.module_checks[key] = toggle
+            toggle.pack(side="left", padx=2)
+        self.select_all = ttk.Button(self.module_bar, text="全选", width=5, command=lambda: self.select_modules("all"))
+        self.select_all.pack(side="left", padx=4)
         self.phase = tk.StringVar(value="●  未连接")
-        ttk.Label(heading, textvariable=self.phase, style="Badge.TLabel").pack(side="right")
+        self.phase_label = ttk.Label(heading, textvariable=self.phase, style="Badge.TLabel")
+        self.phase_label.pack(side="right")
+        self.last_layout = None
+        shell = outer
+        pages = outer = ttk.Frame(shell)
+        pages.pack(fill="both", expand=True)
         self.state = tk.StringVar(value="未连接 · 原始距离单位 mm · 单目标回波")
-        ttk.Label(outer, textvariable=self.state, style="Muted.TLabel").pack(anchor="w", pady=(4, 12))
+        self.state_label = ttk.Label(outer, textvariable=self.state, style="Muted.TLabel")
         self.notice = tk.StringVar(value="告警帧保持实时显示，但不参与精度统计或偏移校正。")
         self.notice_label = ttk.Label(outer, textvariable=self.notice, foreground="#b66d19", wraplength=1300)
-        self.notice_label.pack(anchor="w", pady=(0, 5))
-        connection = ttk.Frame(outer, style="Card.TFrame", padding=12)
+        self.notice.trace_add("write", self.layout_notice)
+        connection = self.connection = ttk.Frame(outer, style="Card.TFrame", padding=(8, 6))
         connection.pack(fill="x")
+        self.frequency_bar = ttk.Frame(outer)
+        self.frequency_text = tk.StringVar()
+        self.frequency_label = ttk.Label(self.frequency_bar, textvariable=self.frequency_text,
+                                         font=("Microsoft YaHei UI", 10, "bold"))
+        self.frequency_label.pack(side="left", padx=(3, 10))
+        self.frequency_time = tk.StringVar()
+        ttk.Label(self.frequency_bar, textvariable=self.frequency_time, style="Muted.TLabel").pack(side="right")
+        self.frequency_progress = ttk.Progressbar(self.frequency_bar, maximum=parallel_rate.SECONDS)
+        self.frequency_progress.pack(side="left", fill="x", expand=True, padx=(0, 10))
+        self.state_label.pack(anchor="w", pady=(2, 1))
+        self.layout_notice()
         self.host = tk.StringVar(value=self.settings.get("host", "172.32.0.93"))
         self.port = tk.StringVar(value=str(self.settings.get("port", 8859)))
         self.token = tk.StringVar(value=self.settings.get("token", ""))
-        self.connection_mode = tk.StringVar(value=default_connection_mode(self.host.get(), self.port.get()))
-        self.mode_widget = ttk.Combobox(connection, values=(*PREVIEW_MODES, HTTP_CONTROL),
-                                        textvariable=self.connection_mode, state="readonly", width=17)
+        profile = self.settings.get("profile")
+        aliases = {"IIC 双路预览": IIC_PREVIEW, "SPI 双路预览": SPI_PREVIEW}
+        profile = aliases.get(profile, profile)
+        if profile not in (TRI, *PREVIEW_MODES, HTTP_CONTROL):
+            profile = default_connection_mode(self.host.get(), self.port.get())
+        self.connection_mode = tk.StringVar(value=profile)
+        self.mode_widget = ttk.Combobox(connection, values=(TRI, *PREVIEW_MODES, HTTP_CONTROL),
+                                        textvariable=self.connection_mode, state="readonly", width=19)
         self.mode_widget.pack(side="left", padx=(0, 12))
         self.mode_widget.bind("<<ComboboxSelected>>", lambda _: self._buttons())
+        self.ip_label = ttk.Label(connection, text="IP", style="Card.TLabel")
+        self.ip_label.pack(side="left", padx=(0, 5))
+        self.host_entry = ttk.Entry(connection, textvariable=self.host, width=15)
+        self.host_entry.pack(side="left", padx=(0, 12))
+        self.actions = actions = ttk.Frame(connection, style="Card.TFrame")
+        actions.pack(side="left")
+        inputs = self.connection_inputs = ttk.Frame(actions, style="Card.TFrame")
+        inputs.pack(side="left")
+        self.http_fields = ttk.Frame(inputs, style="Card.TFrame")
         self.http_inputs = []
-        for label, var, width, show in (("IP", self.host, 17, ""), ("端口", self.port, 7, ""),
-                                        ("访问令牌", self.token, 20, "*")):
-            ttk.Label(connection, text=label, style="Card.TLabel").pack(side="left", padx=(0, 5))
-            entry = ttk.Entry(connection, textvariable=var, width=width, show=show)
+        for label, var, width, show in (("端口", self.port, 7, ""), ("访问令牌", self.token, 20, "*")):
+            ttk.Label(self.http_fields, text=label, style="Card.TLabel").pack(side="left", padx=(0, 5))
+            entry = ttk.Entry(self.http_fields, textvariable=var, width=width, show=show)
             entry.pack(side="left", padx=(0, 12))
-            if var is not self.host:
-                self.http_inputs.append(entry)
-            else:
-                self.host_entry = entry
-        self.connect_btn = ttk.Button(connection, text="连接设备", style="Primary.TButton", command=self.connect)
+            self.http_inputs.append(entry)
+        self.verify_btn = ttk.Button(inputs, text=SSH_ACTIONS["verify"], command=self.verify_login)
+        self.forget_btn = ttk.Button(inputs, text="忘记密码", command=self.forget_password)
+        self.connect_btn = ttk.Button(actions, text="连接设备", command=self.connect)
         self.connect_btn.pack(side="left")
-        self.deploy_preview_btn = ttk.Button(connection, text="一键部署并预览", command=self.deploy_preview)
+        self.deploy_preview_btn = ttk.Button(actions, text="一键部署并预览", command=self.deploy_preview)
         self.deploy_preview_btn.pack(side="left", padx=(8, 0))
-        self.disconnect_btn = ttk.Button(connection, text="断开并恢复", command=lambda: self.command("disconnect"))
+        self.parallel_btn = ttk.Button(actions, command=self.start_parallel, style="Primary.TButton", text="频率测试")
+        self.disconnect_btn = ttk.Button(actions, text="断开并恢复", command=lambda: self.command("disconnect"))
         self.disconnect_btn.pack(side="left", padx=8)
-        self.remove_preview_btn = ttk.Button(connection, text="删除板端部署", command=self.remove_preview)
+        self.remove_preview_btn = ttk.Button(actions, text="删除板端部署", command=self.remove_preview)
         self.remove_preview_btn.pack(side="left")
-        summary_area = ttk.Frame(outer)
+        self.solo_camera_toggle = ttk.Checkbutton(heading, text="接管 rkipc 并清理遗留视频缓冲", variable=self.auto_camera)
+        summary_area = self.summary_area = ttk.Frame(outer)
         summary_area.pack(fill="x", pady=(12, 4))
         summary_area.columnconfigure(0, weight=1)
         metrics = ttk.Frame(summary_area)
@@ -431,14 +533,19 @@ class App:
                 ("quality", "可用区域 · %", "—"), ("distance", "所选区域距离 · mm", "—"),
                 ("temperature", "模块温度 · °C", "—"))):
             metrics.columnconfigure(index, weight=1, uniform="metric")
-            card = ttk.Frame(metrics, style="Card.TFrame", padding=(16, 10))
+            card = ttk.Frame(metrics, style="Card.TFrame", padding=(12, 5))
             card.grid(row=0, column=index, sticky="ew", padx=(0 if index == 0 else 5, 0 if index == 4 else 5))
             ttk.Label(card, text=label, style="MetricCaption.TLabel").pack(anchor="w")
             self.metrics[key] = tk.StringVar(value=initial)
             ttk.Label(card, textvariable=self.metrics[key], style="MetricValue.TLabel").pack(anchor="w", pady=(1, 0))
-        body = ttk.Frame(outer)
-        body.pack(fill="both", expand=True, pady=8)
-        sidebar = ttk.Notebook(body, width=310)
+        body = self.body = ttk.Frame(outer)
+        body.pack(fill="both", expand=True, pady=(6, 1))
+        self.side_box = ttk.Frame(body)
+        self.side_canvas = tk.Canvas(self.side_box, bg=COLORS["background"], bd=0, highlightthickness=0, width=325)
+        self.side_scroll = ttk.Scrollbar(self.side_box, orient="vertical", command=self.side_canvas.yview)
+        self.side_canvas.configure(yscrollcommand=self.side_scroll.set)
+        self.side_canvas.pack(side="left", fill="both", expand=True)
+        sidebar = ttk.Notebook(self.side_canvas, width=310)
         self.sidebar = sidebar
         self.tof_pairs = deque(maxlen=30)
         self.alignment_context = None
@@ -446,7 +553,9 @@ class App:
         self.alignment_vars = {k: tk.StringVar(value=str(v)) for k,v in ALIGN_DEFAULTS.items()}
         self.alignment_status = tk.StringVar(value="对齐未启用")
         self.alignment_drag = None
-        sidebar.pack(side="left", fill="y", padx=(0, 12))
+        self.side_item = self.side_canvas.create_window(0, 0, window=sidebar, anchor="nw")
+        self.side_canvas.bind("<Configure>", self.size_sidebar)
+        sidebar.bind("<Configure>", self.size_sidebar, add="+")
         control_page, test_page = ttk.Frame(sidebar), ttk.Frame(sidebar)
         sidebar.add(control_page, text="采集参数")
         sidebar.add(test_page, text="测试与校正")
@@ -518,7 +627,15 @@ class App:
             widget.grid(row=row, column=1, sticky="ew")
             self.parameter_widgets.append(widget)
         self.bus_note = tk.StringVar(value="先连接以读取板端接口能力")
-        ttk.Label(control, textvariable=self.bus_note, wraplength=280, style="Card.TLabel").grid(row=7, columnspan=2, sticky="w", pady=6)
+        self.bus_label = ttk.Label(control, textvariable=self.bus_note, wraplength=280, style="Card.TLabel")
+        self.bus_label.grid(row=7, columnspan=2, sticky="w", pady=6)
+        self.preview_options = ttk.Frame(control)
+        self.preview_options.grid(row=7, columnspan=2, sticky="w", pady=4)
+        self.port_toggle = ttk.Checkbutton(self.preview_options, variable=self.auto_port)
+        self.port_toggle.pack(anchor="w")
+        self.camera_toggle = ttk.Checkbutton(self.preview_options, variable=self.auto_camera,
+                                             text="临时接管 rkipc（中断原 RTSP）")
+        self.camera_toggle.pack(anchor="w")
         self.start_btn = ttk.Button(control, text="开始测量（空闲模块）", style="Success.TButton", command=lambda: self.start(False))
         self.start_btn.grid(row=8, columnspan=2, sticky="ew", pady=3)
         self.takeover_btn = ttk.Button(control, text="接管 ToF（暂停中间件）", command=lambda: self.start(True))
@@ -561,15 +678,19 @@ class App:
         self.use_calibration = tk.BooleanVar(value=False)
         ttk.Checkbutton(test, text="显示 / 导出时应用软件校正", variable=self.use_calibration,
                         command=self.toggle_calibration).grid(row=12, columnspan=2, sticky="w", pady=4)
-        panes = ttk.Panedwindow(body, orient="horizontal")
-        panes.pack(side="left", fill="both", expand=True)
-        right = ttk.Frame(panes)
-        panes.add(right, weight=1)
-        rgb_panel = ttk.Frame(panes, style="Card.TFrame", padding=10)
-        panes.add(rgb_panel, weight=1)
-        ttk.Label(rgb_panel, text="RGB / 硬件 H.265 · 2304 × 1296 · 15 Hz", style="Card.TLabel").pack(anchor="w")
+        self.deck = ttk.Frame(body)
+        self.deck.pack(side="left", fill="both", expand=True)
+        self.layout = SensorLayout(self.deck, heading, self.update_workspace)
+        self.params_btn = ttk.Button(self.layout.controls, text="参数", style="Layout.TButton",
+                                     command=self.toggle_sidebar)
+        self.params_btn.pack(side="left", padx=(3, 0))
+        right = self.tof_panel = ttk.Frame(self.layout.windows["tof"])
+        right.pack(fill="both", expand=True)
+        rgb_panel = self.rgb_panel = ttk.Frame(self.layout.windows["rgb"], style="Card.TFrame", padding=(6, 3))
+        rgb_panel.pack(fill="both", expand=True)
+        self.rgb_title = ttk.Label(rgb_panel, text="RGB / 硬件 H.265 · 2304 × 1296 · 15 Hz", style="Card.TLabel")
         self.rgb_status = tk.StringVar(value="等待采集 · 目标 15 Hz")
-        rtsp_tools = ttk.Frame(rgb_panel)
+        rtsp_tools = self.rtsp_tools = ttk.Frame(rgb_panel)
         rtsp_tools.pack(fill="x")
         self.rtsp_url = tk.StringVar(value="rtsp://%s:554/live/0" % self.settings.get("host","172.32.0.93"))
         ttk.Entry(rtsp_tools,textvariable=self.rtsp_url,width=36).pack(side="left",fill="x",expand=True)
@@ -579,54 +700,57 @@ class App:
         self.rtsp_stop_btn.pack(side="left")
         self.sync_start_btn = ttk.Button(rtsp_tools,text="同步采集／重新标定",command=self.open_sync_startup)
         self.sync_start_btn.pack(side="left")
-        ttk.Label(rgb_panel, textvariable=self.rgb_status, wraplength=550, style="Card.TLabel").pack(anchor="w", pady=8)
-        rgb_tools = ttk.Frame(rgb_panel)
+        self.rgb_status_label = ttk.Label(rgb_panel, textvariable=self.rgb_status, wraplength=550, style="Card.TLabel")
+        self.rgb_status_label.pack(anchor="w", pady=4)
+        rgb_tools = self.rgb_tools = ttk.Frame(rgb_panel, style="Card.TFrame")
         rgb_tools.pack(fill="x")
         self.rgb_zoom = tk.StringVar(value="适应窗口")
         zoom = ttk.Combobox(rgb_tools, textvariable=self.rgb_zoom, values=["适应窗口", "1:2", "1:1", "2:1"], state="readonly", width=10)
         zoom.pack(side="left")
         zoom.bind("<<ComboboxSelected>>", lambda e: self.reset_rgb_view())
         self.rgb_rotation = tk.StringVar(value="0°")
-        ttk.Label(rgb_tools, text="顺时针").pack(side="left", padx=(6, 0))
+        ttk.Label(rgb_tools, text="旋转", style="Card.TLabel").pack(side="left", padx=(6, 0))
         rotate = ttk.Combobox(rgb_tools, textvariable=self.rgb_rotation, values=["0°", "90°", "180°", "270°"], state="readonly", width=6)
         rotate.pack(side="left", padx=6)
         rotate.bind("<<ComboboxSelected>>", lambda e: self.reset_rgb_view())
         self.iic_preview_btn = ttk.Button(rgb_tools, text="双路预览（IIC）", command=self.toggle_iic_preview)
         self.iic_preview_btn.pack(side="left", padx=6)
-        ttk.Button(rgb_panel, text="保存完整 RGB 帧 PNG", command=self.save_rgb).pack(anchor="w", pady=(6, 0))
+        self.png_btn = ttk.Button(rgb_tools, text="保存原图 PNG", style="Layout.TButton", command=self.save_rgb)
+        self.png_btn.pack(side="left")
         canvas_box = ttk.Frame(rgb_panel)
-        canvas_box.pack(fill="both", expand=True, pady=10)
+        canvas_box.pack(fill="both", expand=True, pady=(4, 2))
         self.rgb_stage = canvas_box
         self.rgb_canvas = tk.Canvas(canvas_box, background=COLORS["plot"], highlightthickness=0, borderwidth=0)
         self.rgb_scroll_x = ttk.Scrollbar(canvas_box, orient="horizontal", command=self.rgb_canvas.xview)
         self.rgb_scroll_y = ttk.Scrollbar(canvas_box, orient="vertical", command=self.rgb_canvas.yview)
         self.rgb_canvas.configure(xscrollcommand=self.rgb_scroll_x.set, yscrollcommand=self.rgb_scroll_y.set)
         canvas_box.bind("<Configure>", lambda e: self.draw_rgb())
+        canvas_box.bind("<Map>", lambda e: self.draw_rgb())
         self.rgb_canvas.bind("<ButtonPress-1>", self.rgb_drag_start)
         self.rgb_canvas.bind("<B1-Motion>", self.rgb_drag_move)
         self.rgb_canvas.bind("<ButtonRelease-1>", lambda e: self.rgb_canvas.configure(cursor=""))
-        ttk.Label(rgb_panel, text="全分辨率 H.265 解码图。旋转只改变显示，PNG 保持原图。\n1:2＝半尺寸，1:1＝原尺寸；按住左键拖动查看。\n适应模式的图像窗口随画面比例变化，不拉伸、不裁切。", style="Card.TLabel", wraplength=540).pack(anchor="w")
-        tof_tools = ttk.Frame(right)
-        tof_tools.pack(fill="x", pady=(0, 5))
-        ttk.Label(tof_tools, text="ToF 旋转（顺时针）").pack(side="left")
+        self.rgb_help = ttk.Label(rgb_panel, text="全分辨率 H.265 解码图。旋转只改变显示，PNG 保持原图。\n1:2＝半尺寸，1:1＝原尺寸；按住左键拖动查看。\n适应模式的图像窗口随画面比例变化，不拉伸、不裁切。", style="Card.TLabel", wraplength=540)
+        tof_tools = self.tof_tools = ttk.Frame(right, style="Card.TFrame", padding=(6, 3))
+        tof_tools.pack(fill="x", pady=(0, 1))
+        ttk.Label(tof_tools, text="顺时针旋转", style="Card.TLabel").pack(side="left")
         self.tof_rotation = tk.StringVar(value="0°")
         tof_rotate = ttk.Combobox(tof_tools, textvariable=self.tof_rotation, values=["0°", "90°", "180°", "270°"], state="readonly", width=6)
         tof_rotate.pack(side="left", padx=6)
         tof_rotate.bind("<<ComboboxSelected>>", lambda e: self.rotate_tof())
         self.tof_mirror_horizontal = tk.BooleanVar(value=self.settings.get("tof_mirror_horizontal", True))
-        ttk.Checkbutton(right, text="ToF 左右镜像校正（与 RGB 方向统一）", variable=self.tof_mirror_horizontal,
-                        command=self.rotate_tof).pack(anchor="w", pady=(0, 4))
-        scale = ttk.Frame(right, style="Card.TFrame", padding=(12, 8))
+        ttk.Checkbutton(tof_tools, text="左右镜像", variable=self.tof_mirror_horizontal,
+                        command=self.rotate_tof).pack(side="left", padx=(4, 0))
+        scale = self.scale_bar = ttk.Frame(right, style="Card.TFrame", padding=(6, 2))
         scale.pack(fill="x")
         self.scale_min, self.scale_max = tk.StringVar(value="0"), tk.StringVar(value="2000")
-        ttk.Label(scale, text="距离色标 [mm]", style="Card.TLabel").pack(side="left")
-        ttk.Entry(scale, textvariable=self.scale_min, width=8).pack(side="left", padx=5)
-        ttk.Entry(scale, textvariable=self.scale_max, width=8).pack(side="left", padx=5)
-        ttk.Button(scale, text="更新色标", command=self.draw_frame).pack(side="left")
+        ttk.Label(scale, text="色标 mm", style="Card.TLabel").pack(side="left")
+        ttk.Entry(scale, textvariable=self.scale_min, width=6).pack(side="left", padx=5)
+        ttk.Entry(scale, textvariable=self.scale_max, width=6).pack(side="left", padx=5)
+        ttk.Button(scale, text="更新色标", style="Layout.TButton", command=self.draw_frame).pack(side="left")
         self.calibration_note = tk.StringVar(value="未加载校正表")
         ttk.Label(scale, textvariable=self.calibration_note, style="Card.TLabel", wraplength=250).pack(side="left", padx=12)
-        self.tabs = ttk.Notebook(right)
-        self.tabs.pack(fill="both", expand=True, pady=5)
+        self.tabs = ttk.Notebook(right, style="Map.TNotebook")
+        self.tabs.pack(fill="both", expand=True, pady=(2, 0))
         self.maps = []
         for label in ("原始距离 [mm]", "校正距离 [mm]", "有效性 / SNR", "区域偏移 [mm]", "光子强度 / signal"):
             page = ttk.Frame(self.tabs)
@@ -637,38 +761,288 @@ class App:
             self.maps.append(view)
         self.tabs.bind("<<NotebookTabChanged>>", lambda e: self.draw_frame())
         self.zone_text = tk.StringVar(value="点击热力图查看区域数据")
-        ttk.Label(right, textvariable=self.zone_text, wraplength=900, style="Muted.TLabel").pack(anchor="w", pady=5)
+        self.zone_label = ttk.Label(right, textvariable=self.zone_text, style="Muted.TLabel")
         self.trend = tk.Canvas(right, height=76, background=COLORS["plot"], highlightthickness=0)
         self.trend.pack(fill="x", pady=4)
         self.trend.bind("<Configure>", lambda e: self.draw_trend())
         self.summary = tk.StringVar(value="尚未采样。校正效果须在另一已知距离下独立验证。")
-        ttk.Label(right, textvariable=self.summary, wraplength=950).pack(anchor="w", pady=4)
-        exports = ttk.Frame(right)
+        self.tof_summary = ttk.Label(right, textvariable=self.summary, wraplength=950)
+        exports = self.exports = ttk.Frame(right)
         exports.pack(fill="x")
-        ttk.Button(exports, text="导出当前帧 CSV + 元数据", command=self.export_frame).pack(side="left")
-        ttk.Button(exports, text="导出采样报告 CSV + JSON", command=self.export_report).pack(side="left", padx=8)
-        self.log = tk.Text(outer, height=3, font=("Consolas", 9), state="disabled", relief="flat",
+        ttk.Button(exports, text="导出当前帧 CSV", style="Layout.TButton", command=self.export_frame).pack(side="left")
+        ttk.Button(exports, text="导出报告 CSV + JSON", style="Layout.TButton", command=self.export_report).pack(side="left", padx=8)
+        self.imu = ImuPanel(self.layout.windows["imu"], self)
+        self.imu.pack(fill="both", expand=True)
+        right.bind("<Configure>", self.adapt_tof)
+        rgb_panel.bind("<Configure>", self.adapt_rgb)
+        self.root.bind("<Configure>", self.adapt_main, add="+")
+        journal = ttk.Frame(shell)
+        journal.pack(side="bottom", before=pages, fill="x", pady=(4, 0))
+        ttk.Label(journal, text="运行日志", style="Muted.TLabel").pack(side="left", padx=(0, 8), anchor="n")
+        scroll = ttk.Scrollbar(journal)
+        scroll.pack(side="right", fill="y")
+        self.log = tk.Text(journal, height=4, font=("Consolas", 9), state="disabled", relief="flat",
+                           yscrollcommand=scroll.set,
                            background="#eaf0f7", foreground="#5e728e", padx=12, pady=8,
                            highlightthickness=0, borderwidth=0)
-        self.log.pack(fill="x", pady=(4, 0))
+        self.log.pack(fill="x", expand=True)
+        scroll.configure(command=self.log.yview)
+        for tag in ("accent", "success", "danger"):
+            self.log.tag_configure(tag, foreground=COLORS[tag])
+        self.tri = TriPanel(self, control)
         self._buttons()
 
-    def log_message(self, text):
+    def layout_notice(self, *_):
+        if not self.notice.get():
+            self.notice_label.pack_forget()
+        elif not self.notice_label.winfo_manager():
+            anchor=self.tri.strip if hasattr(self,"tri") and self.tri.enabled else self.state_label
+            self.notice_label.pack(after=anchor, anchor="w", pady=(0, 5))
+
+    def modules(self):
+        if self.connection_mode.get() == TRI:
+            return VISION | ({"imu"} if self.module_vars["imu"].get() else set())
+        if self.connection_mode.get() != SOC_V11:
+            return VISION
+        return frozenset(k for k, v in self.module_vars.items() if v.get())
+
+    def selected_label(self, modules=None):
+        selected = self.modules() if modules is None else modules
+        return " + ".join(MODULE_NAMES[k].split()[0] for k in MODULE_NAMES if k in selected)
+
+    def select_modules(self, key):
+        if key == "all":
+            for value in self.module_vars.values():
+                value.set(True)
+        elif not self.modules():
+            self.module_vars[key].set(True)
+            self.log_message("请保留至少一个测试模块。")
+        self._buttons()
+
+    def layout_modules(self):
+        self.tri.switch(self.connection_mode.get() == TRI)
+        mode, selected = self.connection_mode.get(), self.modules()
+        if self.last_layout == (mode, selected):
+            return
+        self.last_layout = mode, selected
+        v11, use_imu = mode in (SOC_V11, TRI), "imu" in selected
+        if v11 and not self.parallel_btn.winfo_manager():
+            self.parallel_btn.pack(before=self.disconnect_btn, side="left", padx=(8, 0))
+        elif not v11:
+            self.parallel_btn.pack_forget()
+        if mode==SOC_V11:
+            self.frequency_bar.pack(after=self.connection, fill="x", pady=(6, 2))
+        else:
+            self.frequency_bar.pack_forget()
+        self.clear_frequency()
+        use_tof, use_rgb = "tof" in selected, "rgb" in selected
+        self.module_bar.pack_forget()
+        self.solo_camera_toggle.pack_forget()
+        if v11:
+            self.module_bar.pack(side="left")
+            if use_rgb and not use_tof:
+                self.solo_camera_toggle.pack(side="left", padx=8)
+        self.imu.reset()
+        self.sidebar_preference = None
+        self.tof_size = self.rgb_size_class = None
+        self.layout.select(selected, v11)
+        self.adapt_main()
+        for widget in (self.start_btn, self.takeover_btn, self.stop_btn):
+            if v11:
+                widget.grid_remove()
+            else:
+                widget.grid()
+        self.camera_toggle.pack_forget()
+        if use_rgb:
+            self.camera_toggle.pack(anchor="w")
+        self.rtsp_tools.pack_forget()
+        self.rgb_help.pack_forget()
+        self.iic_preview_btn.pack_forget()
+        self.rgb_title.pack_forget()
+        if not v11:
+            self.rgb_title.pack(before=self.rgb_panel.pack_slaves()[0], anchor="w")
+            self.rtsp_tools.pack(after=self.rgb_title, fill="x")
+            self.iic_preview_btn.pack(side="left", padx=6)
+            self.rgb_help.pack(anchor="w")
+        for panel in (self.tof_panel, self.rgb_panel):
+            panel.event_generate("<Configure>", width=panel.winfo_width(), height=panel.winfo_height())
+        if mode == TRI:
+            self.tri.idle()
+        elif v11:
+            self.state.set("SoC V1.1  ·  " + self.selected_label() + "  ·  勾选模块后统一部署或连接")
+            self.notice.set("")
+        elif not self.connected:
+            self.state.set("未连接 · " + mode)
+            self.notice.set("HTTP 使用独立测距服务。需要部署时请先选择 SoC V1.1 或旧板预览模式。"
+                            if mode == HTTP_CONTROL else "旧版板卡连接模式。SoC V1.1 请在左侧选择对应板型。")
+
+
+    def size_sidebar(self, _event=None):
+        canvas = self.side_canvas
+        h = max(1, canvas.winfo_height())
+        width = max(300, self.sidebar.winfo_reqwidth())
+        requested = self.sidebar.winfo_reqheight()
+        if int(canvas.cget("width")) != width:
+            canvas.configure(width=width)
+        if requested > h:
+            if not self.side_scroll.winfo_manager():
+                self.side_scroll.pack(side="right", fill="y")
+        else:
+            self.side_scroll.pack_forget()
+            canvas.yview_moveto(0)
+        canvas.itemconfigure(self.side_item, width=width, height=max(requested, h))
+        canvas.configure(scrollregion=(0, 0, width, max(requested, h)))
+
+    def toggle_sidebar(self):
+        self.sidebar_preference = not self.side_box.winfo_manager()
+        self.update_workspace()
+
+    def update_workspace(self):
+        if not hasattr(self, "log"):
+            return
+        selected = self.modules()
+        v11 = self.connection_mode.get() in (SOC_V11, TRI)
+        h = self.root.winfo_height() / self.dpi
+        show = "tof" in selected and (not v11 or bool(self.sidebar_preference))
+        if show and not self.side_box.winfo_manager():
+            self.side_box.pack(before=self.deck, side="left", fill="y", padx=(0, 7))
+        elif not show:
+            self.side_box.pack_forget()
+        self.params_btn.configure(text="收起参数" if show else "参数", state="normal" if "tof" in selected else "disabled")
+        metrics = "tof" in selected and (not v11 or show and (h >= 720 or self.rate_results.states))
+        if metrics and not self.summary_area.winfo_manager():
+            self.summary_area.pack(before=self.body, fill="x", pady=(6, 0))
+        elif not metrics:
+            self.summary_area.pack_forget()
+
+    def adapt_main(self, event=None):
+        if event and event.widget is not self.root:
+            return
+        w, h = self.root.winfo_width() / self.dpi, self.root.winfo_height() / self.dpi
+        if w < 100:
+            return
+        v11 = self.connection_mode.get() in (SOC_V11, TRI)
+        self.notice_label.configure(wraplength=max(200, int(w * self.dpi - 30)))
+        small, short = w < 1020, h < 785
+        self.log.configure(height=2 if h < 655 else 3 if short else 5, pady=4 if short else 7)
+        self.brand.pack_forget()
+        self.layout.controls.pack_forget()
+        self.phase_label.pack_forget()
+        if v11 and w < 635:
+            self.workstation_name.pack_forget()
+        elif not self.workstation_name.winfo_manager():
+            self.workstation_name.pack(side="left", before=next(iter(self.heading.pack_slaves()), None))
+        if not small or not v11:
+            before = self.module_bar if v11 else None
+            self.brand.pack(side="left", before=before, padx=(8, 12))
+        if v11:
+            self.layout.controls.pack(side="left", padx=(4, 0))
+        if w >= 845 or not v11:
+            self.phase_label.pack(side="right")
+        multi = v11 and "rgb" in self.modules() and "tof" not in self.modules()
+        if multi:
+            self.solo_camera_toggle.pack_forget()
+            if w > 1040:
+                self.solo_camera_toggle.pack(side="left", padx=(8, 0))
+            else:
+                self.solo_camera_toggle.pack(side="bottom", anchor="w", before=self.heading.pack_slaves()[0])
+        # At high DPI the two login controls need a separate row in a narrow window.
+        if self.connection_mode.get() == TRI:
+            self.tri.arrange(w)
+            self.update_workspace()
+            return
+        stack = w < (735 if v11 else 600)
+        self.connection_inputs.pack_configure(side="top" if stack else "left", anchor="w",
+                                              pady=(0, 3 if stack else 0))
+        if w < 1180 and self.actions.pack_info()["side"] != "bottom":
+            self.actions.pack_forget()
+            self.actions.pack(side="bottom", before=self.mode_widget, fill="x", pady=(3, 0))
+        elif w >= 1180 and self.actions.pack_info()["side"] != "left":
+            self.actions.pack_forget()
+            self.actions.pack(side="left")
+        self.update_workspace()
+
+    def adapt_tof(self, event):
+        w, h = event.width / self.dpi, event.height / self.dpi
+        self.zone_label.configure(wraplength=max(180, event.width - 12))
+        cls = w > 640, w > 350, w > 260 and h > 235, w > 300 and h > 320, h > 410, h > 480, h > 610
+        if cls == self.tof_size:
+            return
+        self.tof_size = cls
+        wide, normal, tools, scale, details, export, trend = cls
+        labels = (("原始距离 [mm]", "校正距离 [mm]", "有效性 / SNR", "区域偏移 [mm]", "光子强度 / signal") if wide
+                  else ("原始距离", "校正距离", "SNR", "区域偏移", "光子强度") if normal
+                  else ("距离", "校正", "SNR", "偏移", "光强"))
+        for index, name in enumerate(labels):
+            self.tabs.tab(index, text=name)
+        for widget in (self.tof_tools, self.scale_bar, self.zone_label, self.trend, self.tof_summary, self.exports):
+            widget.pack_forget()
+        if tools:
+            self.tof_tools.pack(before=self.tabs, fill="x", pady=(0, 1))
+        if scale:
+            self.scale_bar.pack(before=self.tabs, fill="x")
+        if export:
+            self.exports.pack(before=self.tabs, side="bottom", fill="x")
+        if trend:
+            self.tof_summary.pack(before=self.tabs, side="bottom", anchor="w", pady=2)
+            self.trend.pack(before=self.tabs, side="bottom", fill="x", pady=2)
+        if details:
+            self.zone_label.pack(before=self.tabs, side="bottom", anchor="w", pady=2)
+        self.draw_frame()
+
+    def adapt_rgb(self, event):
+        w, h = event.width / self.dpi, event.height / self.dpi
+        v11 = self.connection_mode.get() in (SOC_V11, TRI)
+        self.rgb_status_label.configure(wraplength=max(150, event.width - 20))
+        cls = v11, h > 215 and w > 240, h > 135, w > 350
+        if cls == self.rgb_size_class:
+            return
+        self.rgb_size_class = cls
+        _, controls, status, wide = cls
+        self.rgb_status_label.pack_forget()
+        self.rgb_tools.pack_forget()
+        if status or not v11:
+            self.rgb_status_label.pack(before=self.rgb_stage, anchor="w", pady=(0, 3))
+        if controls or not v11:
+            self.rgb_tools.pack(before=self.rgb_stage, fill="x")
+            label = "保存预览 PNG" if self.connection_mode.get() == TRI and not self.tri.full_video() else "保存原图 PNG"
+            self.png_btn.configure(text=label if wide else "PNG")
+
+    def ready_modules(self):
+        selected = self.iic_preview.modules if self.iic_preview else self.modules()
+        return (("tof" not in selected or self.last is not None) and
+                ("rgb" not in selected or self.rgb_last is not None) and
+                ("imu" not in selected or bool(self.imu.frames)))
+
+    def log_message(self, text, tag=""):
         self.log.configure(state="normal")
-        self.log.insert("end", time.strftime("%H:%M:%S ") + text + "\n")
-        if int(self.log.index("end-1c").split(".")[0]) > 100:
-            self.log.delete("1.0", "20.0")
+        self.log.insert("end", time.strftime("%H:%M:%S ") + text + "\n", tag)
+        if int(self.log.index("end-1c").split(".")[0]) > 1000:
+            self.log.delete("1.0", "100.0")
         self.log.see("end")
         self.log.configure(state="disabled")
 
     def draw_rgb(self):
+        if self.rgb_last and not self.rgb_stage.winfo_viewable():
+            return
         self.rgb_canvas.delete("all")
         if not self.rgb_last:
             self.rgb_photo = None
             self.alignment_status.set("没有实时 RGB 数据，叠加已隐藏")
-            self.rgb_canvas.create_text(max(100, self.rgb_canvas.winfo_width()/2),
-                                        max(80, self.rgb_canvas.winfo_height()/2),
-                                        text="没有实时 RGB 数据", fill="white")
+            w, h = self.rgb_stage.winfo_width(), self.rgb_stage.winfo_height()
+            self.rgb_canvas.place(x=0, y=0, width=w, height=h)
+            self.rgb_scroll_x.place_forget()
+            self.rgb_scroll_y.place_forget()
+            self.rgb_canvas.configure(scrollregion=(0, 0, w, h))
+            if self.active and self.iic_preview and "rgb" in self.iic_preview.failures:
+                draw_sensor_failure(self.rgb_canvas, w, h, "RGB 未启动", self.iic_preview.failures["rgb"])
+                return
+            self.rgb_canvas.create_text(w/2, h/2, text="等待 RGB 画面", fill="#e0eafa",
+                                        font=("Microsoft YaHei UI", 13, "bold"))
+            if h > 125:
+                desc = "384 × 216   ·   NV12" if self.connection_mode.get() == TRI and not self.tri.full_video() else "2304 × 1296   ·   H.265"
+                self.rgb_canvas.create_text(w/2, h/2+31, text=desc, fill="#839ab8",
+                                            font=("Segoe UI", 10))
             return
         from PIL import Image, ImageTk
         image = self.rgb_last["image"]
@@ -723,7 +1097,12 @@ class App:
                 raise ValueError("无新鲜 ToF 数据，叠加已隐藏")
             if self.alignment_context and self.current_alignment_context() != self.alignment_context:
                 raise ValueError("方向、分辨率或模块已变化：请重置或加载匹配参数")
-            frame = nearest_frame(self.tof_pairs, self.rgb_last["monotonic_ns"])
+            if self.connection_mode.get() == TRI:
+                if self.rgb_last["kind"] != "FRAME":
+                    raise ValueError("非同步预览，时间配对已关闭")
+                frame = self.last
+            else:
+                frame = nearest_frame(self.tof_pairs, self.rgb_last["monotonic_ns"])
             if not frame:
                 raise ValueError("配对时间差超过 200 ms / 等待配对，叠加已隐藏")
             segments = edges(frame, int(self.tof_rotation.get().rstrip("°")),
@@ -861,7 +1240,7 @@ class App:
                             display_rotation_clockwise_degrees=int(self.rgb_rotation.get().rstrip("°")),
                             display_zoom=self.rgb_zoom.get(), saved_orientation="native decoder frame",
                             tof_monotonic_ns=self.last["monotonic_ns"] if self.last else None,
-                            pairing="latest displayed ToF; independent acquisition, not hardware synchronization")
+                            pairing=frame.get("kind", "latest displayed ToF; independent acquisition, not hardware synchronization"))
             with open(path + ".json", "w", encoding="utf-8") as stream:
                 json.dump(metadata, stream, indent=2, ensure_ascii=False)
             self.log_message("完整 RGB PNG 与元数据已保存：" + path)
@@ -869,35 +1248,78 @@ class App:
             messagebox.showerror("保存失败", str(error))
 
     def _buttons(self):
+        self.layout_modules()
+        if self.tri.enabled:
+            self.tri.buttons()
+            return
+        for control in (*self.module_checks.values(), self.select_all, self.imu.example, self.solo_camera_toggle):
+            control.configure(state="disabled" if self.busy or self.active or self.connected else "normal")
         preview = self.iic_preview
         http = self.connection_mode.get() == HTTP_CONTROL
-        self.phase.set("●  处理中" if self.busy else "●  启动中" if preview and not (self.last and self.rgb_presented_times) else "●  采集中" if self.active else
+        self.phase.set("●  处理中" if self.busy else "●  IMU 异常" if preview and self.imu.stale else
+                       "●  启动中" if preview and (preview.recovering or not self.ready_modules()) else
+                       "●  部分采集" if preview and preview.failures else "●  采集中" if self.active else
                        "●  已停止" if self.connected and self.stop_reason else "●  已连接" if self.connected else "●  未连接")
         def set_state(widget, allowed):
             widget.configure(state="normal" if allowed else "disabled")
+        if http:
+            self.verify_btn.pack_forget()
+            self.forget_btn.pack_forget()
+            self.http_fields.pack(side="left")
+        else:
+            self.http_fields.pack_forget()
+            self.verify_btn.pack(side="left", padx=(0, 8))
+            if ssh_credentials.SUPPORTED:
+                self.forget_btn.pack(side="left", padx=(0, 8))
+        set_state(self.forget_btn, not self.busy and not self.active and not self.connected)
+        set_state(self.verify_btn, not self.busy and not self.active and not self.connected)
+        self.verify_btn.configure(text="验证中…" if self.ssh_action == "verify" else SSH_ACTIONS["verify"])
         set_state(self.connect_btn, not self.busy and not self.active)
-        self.deploy_preview_btn.configure(text="正在部署…" if self.preview_deploy_active else "一键部署并预览")
-        set_state(self.deploy_preview_btn, not self.preview_deploy_active and not self.preview_remove_active and not self.rate_check_active)
+        self.deploy_preview_btn.configure(text="正在部署…" if self.ssh_action == "deploy" else "一键部署并预览")
+        set_state(self.deploy_preview_btn, not http and not self.ssh_action and not self.busy and not self.active and not self.connected)
         mode = self.connection_mode.get()
-        label = mode.split()[0] if mode in PREVIEW_MODES else "请选择 IIC 或 SPI"
-        self.rate_check_btn.configure(text=f"{label} 帧率校验中…" if self.rate_check_active else f"帧率校验（{label} · 15 / 30 Hz）")
-        set_state(self.rate_check_btn, not self.busy and mode in PREVIEW_MODES)
-        self.remove_preview_btn.configure(text="正在删除…" if self.preview_remove_active else "删除板端部署")
-        set_state(self.remove_preview_btn, not self.busy)
+        if not http and not preview:
+            self.bus_label.grid_remove()
+            self.preview_options.grid()
+            bus = PREVIEW_MODES[mode]
+            if self.vars["bus"].get() != bus:
+                self.vars["bus"].set(bus)
+            port = "SPI0 / CS0" if bus == "spi" else "I2C3_M1"
+            self.port_toggle.configure(text=f"自动临时启用 {port}（结束后恢复）")
+            set_state(self.port_toggle, not self.busy)
+            self.camera_toggle.configure(text="接管 rkipc 并清理遗留视频缓冲" if mode == SOC_V11 else "临时接管 rkipc（中断原 RTSP）")
+            set_state(self.camera_toggle, not self.busy)
+        else:
+            self.preview_options.grid_remove()
+            self.bus_label.grid()
+        label = "SPI" if mode == SOC_V11 else mode.split()[0] if mode in PREVIEW_MODES else "请选择 IIC 或 SPI"
+        self.rate_check_btn.configure(text=f"{label} 帧率校验中…" if self.ssh_action == "rate" else f"RGB + ToF 帧率校验（{label} · 15 / 30 Hz）")
+        modules = self.modules()
+        set_state(self.rate_check_btn, not self.busy and not self.active and mode in PREVIEW_MODES and modules == VISION)
+        checking = self.ssh_action == "parallel_rate" or self.rate_job is not None
+        self.parallel_btn.configure(text="停止测试" if checking else "频率测试",
+                                    style="Danger.TButton" if checking else "Primary.TButton")
+        set_state(self.parallel_btn, (checking and not self.parallel_cancel.is_set()) or
+                  (not checking and mode == SOC_V11 and bool(modules) and not self.busy
+                   and not self.connected and (not self.active or preview is not None)))
+        if checking:
+            self.phase.set("●  频率测试中")
+        self.remove_preview_btn.configure(text="正在删除…" if self.ssh_action in ("remove", "imu_remove") else "删除 IMU 部署" if self.modules() == {"imu"} else "删除板端部署")
+        set_state(self.remove_preview_btn, not self.busy and not self.active)
         set_state(self.host_entry, not self.busy and not self.active)
-        self.disconnect_btn.configure(text="断开并停止预览" if preview else "断开并恢复")
+        self.disconnect_btn.configure(text="停止并恢复" if preview and mode == SOC_V11 else "断开并停止预览" if preview else "断开并恢复")
         set_state(self.disconnect_btn, (self.connected or preview is not None) and not self.busy)
         self.mode_widget.configure(state="disabled" if self.busy or self.active or self.connected else "readonly")
         for entry in self.http_inputs:
             set_state(entry, http and not self.busy and not self.active)
         for widget in (self.start_btn, self.takeover_btn):
             set_state(widget, self.connected and not self.active and not self.busy)
-        set_state(self.apply_btn, self.active and not self.busy and not self.capture and (not preview or self.last is not None))
+        set_state(self.apply_btn, self.active and not checking and not self.busy and not self.capture and (not preview or self.last is not None))
         if preview:
             for widget in self.parameter_widgets:
                 if widget is not self.bus_widget:
                     editable = "readonly" if isinstance(widget, ttk.Combobox) else "normal"
-                    widget.configure(state=editable if not self.busy and self.last is not None else "disabled")
+                    widget.configure(state=editable if not checking and not self.busy and self.last is not None else "disabled")
         self.bus_widget.configure(state="readonly" if self.connected and not self.busy and not self.capture and not preview else "disabled")
         set_state(self.stop_btn, self.active and not self.busy)
         set_state(self.capture_btn, self.active and self.last is not None and not self.busy and not self.capture and not preview)
@@ -906,7 +1328,7 @@ class App:
         self.iic_preview_btn.configure(text="停止双路预览" if preview else "双路预览")
         set_state(self.iic_preview_btn, not self.busy and (preview or not self.active))
         for widget in (self.rtsp_start_btn, self.rtsp_stop_btn, self.sync_start_btn):
-            set_state(widget, not preview and not self.preview_remove_active and not self.rate_check_active)
+            set_state(widget, not preview and not self.ssh_action)
 
     def update_metrics(self):
         if not self.last:
@@ -925,6 +1347,8 @@ class App:
             self.frame_intervals = self.frame_intervals[-30:]
         self.last_ns = ns
         self.metrics["fps"].set("%.1f" % (1/statistics.mean(self.frame_intervals)) if self.frame_intervals else "—")
+        if self.iic_preview:
+            self.layout.windows["tof"].show_rate(self.metrics["fps"].get() + " Hz", live=True)
 
     def read_config(self):
         from protocol import validate_config
@@ -934,6 +1358,8 @@ class App:
         return validate_config(cfg)
 
     def read_iic_config(self):
+        if "tof" not in self.modules():
+            return dict(DEFAULT_CONFIG, bus="spi", resolution="48x32")
         config = dict(self.read_config(), bus=PREVIEW_MODES.get(self.connection_mode.get(), "i2c"))
         preview = self.iic_preview
         if preview and preview.readback:
@@ -976,6 +1402,9 @@ class App:
             messagebox.showerror("参数错误", str(error))
 
     def apply(self):
+        if self.tri.enabled:
+            self.tri.start()
+            return
         if self.iic_preview:
             if self.busy or self.last is None:
                 return
@@ -996,6 +1425,12 @@ class App:
             messagebox.showerror("参数错误", str(error))
 
     def _drain(self):
+        if self.tri.job:
+            try:
+                self.tri.poll()
+            finally:
+                self.root.after(12, self._drain)
+            return
         if self.iic_preview:
             self.poll_iic_preview()
         preview = self.iic_preview
@@ -1013,23 +1448,31 @@ class App:
             native = self.worker.client and frame.get("session") == self.worker.client.session
             if rtsp or (self.active and not self.busy and (preview or native)):
                 if not self.rgb_last or frame["monotonic_ns"] != self.rgb_last["monotonic_ns"]:
+                    first_rgb = self.rgb_last is None
                     self.rgb_last = frame
                     self.rgb_arrivals.append(time.perf_counter())
                     self.rgb_arrivals = self.rgb_arrivals[-60:]
                     fps = (len(self.rgb_arrivals)-1)/(self.rgb_arrivals[-1]-self.rgb_arrivals[0]) if len(self.rgb_arrivals)>1 else 0
                     delta = (self.last["monotonic_ns"]-frame["monotonic_ns"])/1e6 if self.last else 0
                     attainment = "15 Hz 未达标" if fps < 14.9 else "15 Hz 达标（滚动窗口）"
-                    timing = "双路独立预览" if preview else "最新 ToF − RGB %.1f ms" % delta
+                    timing = "独立采样" if preview else "最新 ToF − RGB %.1f ms" % delta
                     self.rgb_status.set("LIVE · 显示 %.2f Hz · %s · #%d\n2304×1296 / H.265 → RGB · %s" % (fps, attainment, frame["sequence"], timing))
+                    if self.connection_mode.get() == SOC_V11:
+                        self.layout.windows["rgb"].show_rate(f"显示 {fps:.2f} Hz", live=True)
+                        self.rgb_status.set(f"2304 × 1296  ·  {fps:.2f} Hz  ·  {attainment}  ·  #{frame['sequence']}")
                     self.draw_rgb()
                     if rtsp:
                         self.rgb_status.set("LIVE · RTSP · %d×%d · 显示 %.2f Hz\n独立预览；未进行 ToF 时间同步" % (frame['width'],frame['height'],fps))
-                    self.rgb_presented_times.append(time.perf_counter())
+                    if self.rgb_stage.winfo_viewable():
+                        self.rgb_presented_times.append(time.perf_counter())
+                    if preview and first_rgb:
+                        self._buttons()
         except queue.Empty:
             pass
         if self.rgb_last and time.monotonic()-self.rgb_last["arrival"] > 3:
             self.rgb_last = None
             self.draw_rgb()
+            self.layout.windows["rgb"].show_rate("断流", live=True)
             self.rgb_status.set("RGB 超过 3 秒未更新 · 已清除过期画面")
         try:
             while True:
@@ -1040,45 +1483,53 @@ class App:
                     if value is None:
                         break
                     name = "frame"
-                if name == "preview_deployed":
-                    config, error = value
-                    self.preview_deploy_active = self.busy = False
+                if name == "ssh_prompt":
+                    self.show_ssh_prompt(*value)
+                elif name == "imu_log":
+                    self.log_message(value)
+                    if self.ssh_action == "release" and not self.restore_warnings:
+                        self.notice.set(value)
+                elif name == "imu_step":
+                    self.imu.step(*value)
+                elif name in ("port_log", "port_warning", "camera_log", "camera_warning"):
+                    self.log_message(value)
+                    if name.endswith("_warning"):
+                        self.restore_warnings.append(value)
+                    if self.ssh_action != "release" or name.startswith("camera_"):
+                        if preview and self.active and preview.failures:
+                            self.notice.set("  ".join([self.failure_text(preview), *self.restore_warnings]))
+                        else:
+                            self.notice.set(value)
+                elif name == "resources_released":
+                    self.busy = False
+                    self.ssh_action = None
+                    self.state.set(self.stop_reason)
+                    if "imu" in self.modules():
+                        self.imu.tell("未确认恢复，请查看日志" if self.restore_warnings else "已停止 · 暂无实时数据",
+                                      "error" if self.restore_warnings else "info")
+                    notes = self.restore_warnings or [self.notice.get()]
+                    if value and value not in notes:
+                        notes = [value, *notes]
+                    self.notice.set(" · ".join(notes))
                     if self.close_after_preview:
                         self.close()
-                    elif error:
-                        self.state.set("部署失败 · 当前没有实时画面")
-                        self.notice.set(error)
-                        self.log_message(error)
-                    else:
-                        self.log_message("板端文件已部署并通过 SHA-256 校验。")
-                        self.start_iic_preview(config)
-                elif name == "rate_check_log":
+                elif name == "ssh_log":
+                    if not (preview and self.active and preview.failures):
+                        self.notice.set(value)
                     self.log_message(value)
-                    self.rate_results.board_line(value)
+                elif name == "ssh_done":
+                    self.finish_ssh(*value)
+                    # A failed camera may already have restored rkipc before
+                    # this tick drains the remaining log messages.
+                    preview = self.iic_preview
+                elif name == "frequency":
+                    job, event, data = value
+                    if job is self.rate_job:
+                        self.frequency_event(event, data)
+                elif name == "rate_check_log":
+                    self.log_message(self.rate_results.board_line(value) or value)
                     if "测试中" in value:
                         self.state.set(value)
-                elif name == "rate_check_done":
-                    self.rate_check_active = self.busy = False
-                    label, error = value
-                    self.rate_results.finish(error)
-                    result = f"{label} · " + (error or "15 Hz 和 30 Hz 两档帧率校验均通过。")
-                    self.state.set("帧率校验未通过或未完成" if error else "帧率校验通过")
-                    self.notice.set(result)
-                    self.log_message(result)
-                    if self.close_after_preview:
-                        self.close()
-                elif name == "preview_removed":
-                    removed, error = value
-                    self.preview_remove_active = self.busy = False
-                    if error:
-                        self.state.set("删除板端部署未完成")
-                        self.notice.set(error)
-                    else:
-                        self.state.set("板端部署已删除" if removed else "板端没有一键部署文件")
-                        self.notice.set("需要预览时，请点击「一键部署并预览」。")
-                    self.log_message(self.state.get() + " · " + self.notice.get())
-                    if self.close_after_preview:
-                        self.close()
                 elif name == "rtsp_error":
                     if value is self.rtsp_worker.generation:
                         self.rgb_last = None
@@ -1124,7 +1575,7 @@ class App:
                         value["config"]["resolution"], value["config"]["accuracy"], value["sequence"],
                         100*sum(valid)/len(valid), value["warning_flags"], value["temperature"]))
                     warnings = value["warning_flags"]
-                    messages = []
+                    messages = [self.failure_text(preview), *self.restore_warnings] if preview and preview.failures else []
                     if value["temperature"] >= self.temperature_warning_c:
                         messages.append("温度偏高：%d°C（显示预警阈值 %.0f°C，不代表芯片已触发过热保护）" % (
                             value["temperature"], self.temperature_warning_c))
@@ -1133,7 +1584,9 @@ class App:
                     if warnings & ~8:
                         status = "采集继续" if preview else "等待板端停止/恢复结果"
                         messages.append("其他告警 0x%02x，%s" % (warnings & ~8, status))
-                    self.notice.set("；".join(messages) if messages else "实时采集中 · 温度正常（按显示阈值） · 无告警")
+                    if self.imu.stale:
+                        messages.append("IMU 异常 · " + self.imu.status.get())
+                    self.notice.set(" · ".join(messages) if messages else "ToF 采集中 · 温度正常（按显示阈值） · 无告警")
                     self.draw_frame()
                 elif name == "interrupted":
                     self.cancel_capture()
@@ -1230,12 +1683,16 @@ class App:
                             self.connected = False
                         self.log_message("测量停止 / 恢复完成")
                     elif name == "quit":
+                        if getattr(self,"close_timer",None):
+                            self.root.after_cancel(self.close_timer)
+                            self.close_timer=None
                         self.root.destroy()
                         return
                 self._buttons()
         except queue.Empty:
             pass
         if self.active and not self.busy and self.last_arrival and time.monotonic()-self.last_arrival > 3:
+            self.layout.windows["tof"].show_rate("断流", live=True)
             self.state.set("数据超过 3 秒未更新；显示值已过期，请停止或检查板端")
             self.cancel_capture()
         self.root.after(5, self._drain)
@@ -1247,7 +1704,7 @@ class App:
         self.draw_frame()
 
     def matching_calibration(self):
-        if self.iic_preview or not self.last or not self.calibration:
+        if self.tri.enabled or self.iic_preview or not self.last or not self.calibration:
             return None
         try:
             validate_calibration(self.calibration, self.last)
@@ -1274,6 +1731,8 @@ class App:
             return
         f = self.last
         good = usable(f, f["config"]["threshold"])
+        if self.tri.enabled:
+            good = f["valid"]
         table = self.matching_calibration()
         if f["warning_flags"] == 8 and f["flags"] & 1:
             # Keep diagnostic raw pixels visible; Capture/exports still use strict usable().
@@ -1308,8 +1767,9 @@ class App:
         i = self.selected
         row, col = divmod(i, f["cols"])
         offset = table["offset_mm"][i] if table else None
-        self.zone_text.set("区域 row=%d col=%d · 原始 %.2f mm · SNR=%d · %s · 偏移 %s · 校正 %s" % (
-            row, col, f["distance_mm"][i], f["snr"][i], "有效" if good[i] else "无效",
+        raw_mm = "—" if self.tri.enabled and not good[i] else "%.2f mm" % f["distance_mm"][i]
+        self.zone_text.set("区域 row=%d col=%d · 原始 %s · SNR=%d · %s · 偏移 %s · 校正 %s" % (
+            row, col, raw_mm, f["snr"][i], "有效" if good[i] else "无效",
             "%.2f mm" % offset if offset is not None else "未校正",
             "%.2f mm" % corrected[i] if offset is not None else "—"))
         if self.report_cache and i < len(self.report_cache["zones"]):
@@ -1480,7 +1940,8 @@ class App:
                 writer.writerow(["row", "col", "raw_mm", "corrected_mm", "valid_peak", "usable", "snr", "offset_mm", "correction_applied", "signal", "signal_present"])
                 for i, raw in enumerate(frame["distance_mm"]):
                     offset = table["offset_mm"][i] if table else None
-                    writer.writerow([i//frame["cols"], i%frame["cols"], raw, corrected[i], int(frame["valid"][i]),
+                    hide = self.tri.enabled and not frame["valid"][i]
+                    writer.writerow([i//frame["cols"], i%frame["cols"], None if hide else raw, None if hide else corrected[i], int(frame["valid"][i]),
                                      int(good[i]), frame["snr"][i], offset, int(offset is not None),
                                      frame["signal"][i] if frame.get("signal_present") else None, bool(frame.get("signal_present"))])
             metadata = {k: v for k, v in frame.items() if k not in ("distance_mm", "range_uq2", "valid", "snr")}
@@ -1499,7 +1960,7 @@ class App:
             self.stop_iic_preview()
             return
         if self.busy or self.active or self.connected or (self.worker.client and self.worker.client.session) or self.rtsp_worker.generation is not None:
-            messagebox.showinfo("双路预览", "请先断开测距控制或停止当前采集。", parent=self.root)
+            messagebox.showinfo("连接所选模块", "请先断开测距控制或停止当前采集。", parent=self.root)
             return
         try:
             config = self.read_iic_config()
@@ -1512,7 +1973,7 @@ class App:
         if self.busy:
             message = "请等待当前操作完成。"
         elif self.iic_preview:
-            message = "请先点击「断开并停止预览」，等待采集停止。"
+            message = "请先停止当前预览，等待板端恢复。"
         elif self.connected or (self.worker.client and self.worker.client.session):
             message = "请先点击「断开并恢复」，结束测距控制连接。"
         elif self.rtsp_worker.generation is not None:
@@ -1524,103 +1985,326 @@ class App:
         messagebox.showinfo(action, message, parent=self.root)
         return False
 
+    @staticmethod
+    def parallel_summary(results):
+        return "  ·  ".join(f"{parallel_rate.NAMES[key]} {row['hz']:.2f} Hz" for key, row in results.items())
+
+    def clear_frequency(self):
+        for window in self.layout.windows.values():
+            window.show_rate()
+            window.show_rate(live=True)
+        self.frequency_label.configure(foreground=COLORS["text"])
+        self.frequency_text.set("  ·  ".join(
+            f"{name} ≥1600 Hz" if key == "imu" else f"{name} 15 Hz"
+            for key, name in parallel_rate.NAMES.items() if key in self.modules()))
+        self.frequency_time.set(f"{parallel_rate.SECONDS} 秒")
+        self.frequency_progress["value"] = 0
+
+    def start_parallel(self):
+        if self.ssh_action == "parallel_rate" or self.rate_job:
+            self.parallel_cancel.set()
+            self.frequency_text.set("正在停止测试…")
+            self._buttons()
+            return
+        if self.connection_mode.get() != SOC_V11 or not self.modules() or self.busy:
+            return
+        if not self.iic_preview and not self.preview_maintenance_ready("频率测试"):
+            return
+        try:
+            config = self.iic_preview.config if self.iic_preview else self.read_iic_config()
+        except ValueError as error:
+            messagebox.showerror("参数错误", str(error), parent=self.root)
+            return
+        self.parallel_cancel = threading.Event()
+        self.rate_autostop = self.iic_preview is None
+        self.rate_errors = {}
+        if self.rate_results.states:
+            self.rate_results.states.clear()
+            self.sidebar.event_generate("<<NotebookTabChanged>>")
+        self.clear_frequency()
+        self.frequency_text.set("正在启动 · " + self.selected_label())
+        self.frequency_progress["maximum"] = parallel_rate.SECONDS
+        details = []
+        if "tof" in self.modules():
+            details.append(f"SPI {config['resolution']} / {config['accuracy']} / {config['period_ms']} ms")
+        if "rgb" in self.modules():
+            details.append("H.265 2304×1296")
+        if "imu" in self.modules():
+            details.append("IIC3 400 kHz")
+        self.log_message(f"频率测试开始 · {self.selected_label()} · {parallel_rate.SECONDS} 秒 · "
+                         + " · ".join(details), "accent")
+        if self.iic_preview:
+            self.measure_preview()
+        else:
+            self.start_ssh_action("parallel_rate", config)
+
+    def measure_preview(self):
+        preview, modules = self.iic_preview, self.modules()
+        job = self.rate_job = self.parallel_cancel
+        self.frequency_text.set("等待首帧 · 预热 3 秒")
+        self.frequency_time.set(f"0 / {parallel_rate.SECONDS} 秒")
+        self._buttons()
+
+        def report(event, value):
+            self.output.put(("frequency", (job, event, value)))
+
+        def measure():
+            try:
+                result = parallel_rate.run(preview, modules, report, job)
+            except Exception as error:
+                report("error", str(error) or "采集异常")
+            else:
+                report("result", result)
+
+        threading.Thread(target=measure, daemon=True).start()
+
+    def frequency_event(self, event, data):
+        if event == "parallel_missing":
+            key, error = data
+            self.rate_errors[key] = error
+            self.layout.windows[key].show_rate("未完成", COLORS["danger"])
+            self.log_message(f"{parallel_rate.NAMES[key]} · {error} · 其余模块继续测试", "danger")
+            self.frequency_text.set("部分模块未启动 · 其余模块重新计时")
+            self.frequency_progress["value"] = 0
+            self.frequency_time.set(f"0 / {parallel_rate.SECONDS} 秒")
+            return
+        if event == "parallel_progress":
+            elapsed, seconds, rows = data
+            self.frequency_progress["value"] = elapsed
+            self.frequency_time.set(f"{int(elapsed)} / {seconds} 秒")
+            self.frequency_text.set("部分测试中" if self.rate_errors else "频率测试中")
+            for key, row in rows.items():
+                self.layout.windows[key].show_rate(f"{row['hz']:.2f} Hz · 测试中", COLORS["accent"])
+            self.log_message(f"{int(elapsed)} 秒 · " + self.parallel_summary(rows))
+            return
+        self.finish_frequency(data if event == "result" else {}, data if event == "error" else "")
+
+    def finish_frequency(self, rows, error="", *, release=True):
+        self.rate_job = None
+        cancelled = self.parallel_cancel.is_set()
+        complete = set(rows) == set(self.modules()) and not error and not self.rate_errors
+        verdict = ("已取消" if cancelled else "未完成" if not complete else
+                   "通过" if all(row["passed"] for row in rows.values()) else "未通过")
+        tone = "success" if verdict == "通过" else "danger"
+        self.frequency_label.configure(foreground=COLORS[tone])
+        self.frequency_text.set(f"{self.selected_label()} · 频率测试{verdict}")
+        if rows:
+            self.frequency_progress["value"] = parallel_rate.SECONDS
+            self.frequency_time.set(f"{parallel_rate.SECONDS} / {parallel_rate.SECONDS} 秒")
+        for key, name in parallel_rate.NAMES.items():
+            if key not in self.modules():
+                continue
+            row = rows.get(key)
+            if not row:
+                why = self.rate_errors.get(key) or error or "无完整数据"
+                self.log_message(f"{name} · {verdict} · {why}", "danger")
+                self.layout.windows[key].show_rate(verdict, COLORS["danger"])
+                continue
+            label = "通过" if row["passed"] else "未通过"
+            tag = "success" if row["passed"] else "danger"
+            target = "≥1600" if key == "imu" else "15"
+            self.layout.windows[key].show_rate(f"{row['hz']:.2f} Hz · {label}", COLORS[tag])
+            self.log_message(f"{name} · 接收 {row['hz']:.3f} Hz · 目标 {target} Hz · 板端 {row['board']:.3f} Hz · "
+                             f"5 秒最低 {min(row['windows']):.2f} Hz · 跳变 {row['gaps']} · 告警 {row['warnings']} · {label}", tag)
+        self.log_message(self.frequency_text.get() + (" · " + self.parallel_summary(rows) if rows else ""), tone)
+        if release and self.rate_autostop and self.iic_preview and self.iic_preview.stopping is None:
+            self.stop_iic_preview()
+        else:
+            self._buttons()
+
     def start_rate_check(self):
         mode = self.connection_mode.get()
         bus = PREVIEW_MODES.get(mode)
-        if bus is None or not self.preview_maintenance_ready("帧率校验"):
+        if bus is None or self.modules() != VISION or not self.preview_maintenance_ready("帧率校验"):
             return
         label = "IIC" if bus == "i2c" else "SPI"
         host = self.host.get().strip()
-        self.rate_check_active = self.busy = True
         self.rate_results.begin(label, host)
+        self.update_workspace()
         self.sidebar.select(self.test_page)
         self.sidebar.event_generate("<<NotebookTabChanged>>")
-        self.state.set(f"正在启动板端 {label} 帧率校验…")
-        self.notice.set("每档 120 秒，顶部结果区会在每档结束时更新。")
         signal = "关闭" if bus == "i2c" else "开启"
         self.log_message(f"{host} · {label} 帧率校验开始，光子强度{signal}，每档 120 秒。")
-        self._buttons()
-
-        def check():
-            import subprocess
-            try:
-                from tools.iic_h265_preview.rate_check import run_rate_check
-                run_rate_check(host, bus, lambda line: self.output.put(("rate_check_log", line)))
-                error = None
-            except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as failure:
-                error = str(failure)
-            self.output.put(("rate_check_done", (label, error)))
-
-        threading.Thread(target=check, daemon=True).start()
+        self.start_ssh_action("rate", {"bus": bus})
 
     def remove_preview(self):
         if not self.preview_maintenance_ready("删除板端部署"):
             return
-        from tools.iic_h265_preview.deploy import BOARD_RUNTIME, remove_preview
-        import subprocess
+        from tools.iic_h265_preview.transport import BOARD_RUNTIME
         host = self.host.get().strip()
         if not host:
             self.notice.set("请先填写 RV1103 的 IP 地址。")
             return
+        if self.modules() == {"imu"}:
+            if messagebox.askyesno("删除 IMU 部署", f"只删除 {host} 上的 {BOARD_RUNTIME}/imu_stream.sh？",
+                                   default=messagebox.NO, parent=self.root):
+                self.start_ssh_action("imu_remove")
+            return
         if not messagebox.askyesno("删除板端部署",
-                f"确定删除 {host} 上的 {BOARD_RUNTIME}/ 及其中的所有版本和文件吗？",
+                f"确定删除 {host} 上的 {BOARD_RUNTIME}/ 及所有版本、IMU 脚本和报告吗？",
                 default=messagebox.NO, parent=self.root):
             return
-        self.preview_remove_active = self.busy = True
-        self.state.set("正在删除板端部署…")
-        self.notice.set(f"正在核对 {host} 的板卡身份和采集状态。")
-        self._buttons()
+        self.start_ssh_action("remove")
 
-        def remove():
-            try:
-                result = remove_preview(host), None
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-                result = False, str(error)
-            self.output.put(("preview_removed", result))
+    def forget_password(self):
+        if not self.preview_maintenance_ready("忘记密码"):
+            return
+        host = self.host.get().strip()
+        try:
+            from tools.iic_h265_preview.ssh_dialog import ForgetPasswordDialog
+            from tools.iic_h265_preview.ssh_setup import deployed_keys
+            keys = deployed_keys(host)
+            if not keys:
+                self.notice.set("此地址没有已部署的开发板。仅验证过登录的密码可在 Windows 凭据管理器中移除。")
+                return
+            key = ForgetPasswordDialog(self.root, host, keys).result
+            if key is None:
+                return
+            removed = ssh_credentials.forget(host, key)
+            message = "已忘记此板密码" if removed else "本机未保存此板密码"
+            self.notice.set(f"{message} · root@{host} · {key.fingerprint}")
+            self.log_message(self.notice.get())
+        except (ValueError, ImportError) as error:
+            self.notice.set(str(error))
+        except OSError:
+            self.notice.set("无法删除此板密码，请检查 Windows 凭据管理器。")
 
-        threading.Thread(target=remove, daemon=True).start()
+    def verify_login(self):
+        if self.preview_maintenance_ready("仅验证登录"):
+            self.start_ssh_action("verify")
 
     def deploy_preview(self):
+        if self.connection_mode.get() not in PREVIEW_MODES:
+            self.notice.set("请先选择 SoC V1.1 或旧板预览模式。")
+            return
         if not self.preview_maintenance_ready("一键部署并预览"):
             return
         try:
-            from tools.iic_h265_preview.deploy import deploy_preview
             config = self.read_iic_config()
-        except (ImportError, ValueError) as error:
+        except ValueError as error:
             self.notice.set(str(error))
             return
+        self.start_ssh_action("deploy", config)
+
+    def start_iic_preview(self, config, session=None):
+        explicit_mode = self.connection_mode.get() in PREVIEW_MODES
+        if self.connection_mode.get() != SOC_V11:
+            self.connection_mode.set(SPI_PREVIEW if config["bus"] == "spi" else IIC_PREVIEW)
+        self.start_ssh_action("preview", config, session, explicit_mode=explicit_mode)
+
+    def start_ssh_action(self, action, config=None, session=None, *, explicit_mode=True):
         host = self.host.get().strip()
-        if self.connection_mode.get() == HTTP_CONTROL:
-            self.connection_mode.set(IIC_PREVIEW)
-        self.preview_deploy_active = self.busy = True
-        self.state.set(f"正在通过 SSH 部署 {config['bus'].upper()} 双路预览…")
-        self.notice.set("正在连接指定地址，检查采集设备并上传部署文件。")
+        auto_port = self.auto_port.get()
+        auto_camera = explicit_mode and self.auto_camera.get()
+        self.restore_warnings = []
+        self.ssh_action = action
+        self.busy = True
+        modules = self.modules() if self.connection_mode.get() == SOC_V11 and action in ("deploy", "preview", "rate", "parallel_rate") else None
+        closing = self.parallel_cancel if action == "parallel_rate" else self.ssh_closing
+        if action == "rate" and modules is not None:
+            modules = VISION
+        if modules and "imu" in modules and session is None:
+            self.imu.reset()
+        self.state.set(f"{SSH_ACTIONS[action]} · {host} · 正在连接…")
+        self.notice.set("只验证 SSH 登录，不执行板端命令。" if action == "verify" else
+                        "正在核对开发板身份。" if session is None else "正在复用已登录的 SSH 连接。")
         self._buttons()
 
-        def deploy():
-            error = None
+        def report(name, value):
+            self.output.put((name, value))
+
+        def prompt(*details):
+            reply = queue.Queue(maxsize=1)
+            report("ssh_prompt", (details, reply))
+            answer = reply.get()
+            return None if self.ssh_closing.is_set() else answer
+
+        def work():
+            result, error, cancelled = None, None, False
             try:
-                deploy_preview(host, config["bus"])
-            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as failure:
-                error = str(failure)
-            self.output.put(("preview_deployed", (config, error)))
+                from tools.iic_h265_preview import ssh_setup
+                try:
+                    result = ssh_setup.perform(action, host, config, prompt, report, closing,
+                                               session, auto_port=auto_port, auto_camera=auto_camera, modules=modules)
+                except ssh_setup.Cancelled as exc:
+                    error, cancelled = str(exc), True
+            except (ImportError, ValueError, RuntimeError, FileNotFoundError) as exc:
+                error = str(exc) or "SSH 操作未完成，请核对板卡状态。"
+            except TimeoutError as exc:
+                error = str(exc) if "超时" in str(exc) else "SSH 操作超时，请核对 IP、网络和板端状态。"
+            except ConnectionRefusedError:
+                error = "SSH 连接被拒绝，请核对 IP 和开发板的 22 端口。"
+            except OSError as exc:
+                error = f"连接或文件操作失败，请核对地址、网络和本机文件权限。{exc}"
+            except Exception as exc:
+                # A backend error must not strand the UI in the busy state or expose a secret.
+                error = f"SSH 操作异常（{type(exc).__name__}），请核对连接后重试。"
+            finally:
+                report("ssh_done", (result, error, cancelled))
 
-        import subprocess
-        threading.Thread(target=deploy, daemon=True).start()
+        threading.Thread(target=work, daemon=True).start()
 
-    def start_iic_preview(self, config):
-        self.connection_mode.set(SPI_PREVIEW if config["bus"] == "spi" else IIC_PREVIEW)
-        self._buttons()
+    def show_ssh_prompt(self, details, reply):
+        answer = None
         try:
-            from tools.iic_h265_preview.transport import WorkstationPreview
-            self.iic_preview = WorkstationPreview(self.host.get().strip(), config)
-        except (ImportError, OSError, ValueError) as error:
-            self.state.set("双路预览未启动 · " + str(error))
-            self.log_message(str(error))
-            return
+            if not self.ssh_closing.is_set():
+                from tools.iic_h265_preview.ssh_dialog import LoginDialog
+                dialog = LoginDialog(self.root, SSH_ACTIONS[self.ssh_action], *details)
+                answer, dialog.result = dialog.result, None
+        finally:
+            reply.put(answer)
+
+    def finish_ssh(self, result, error, cancelled):
+        action, self.ssh_action = self.ssh_action, None
+        self.busy = False
+        if action == "parallel_rate" and error:
+            if cancelled:
+                self.parallel_cancel.set()
+            self.finish_frequency({}, error, release=False)
+        if action == "rate":
+            self.rate_results.finish(error)
+            if not error and self.rate_results.states[0] != "通过":
+                error = "未收到两档通过结果，请核对帧率校验卡片。"
+        if error:
+            suffix = "已取消" if cancelled else "未完成"
+            self.state.set(SSH_ACTIONS[action] + " · " + suffix)
+            self.notice.set(error)
+            if action in ("deploy", "preview") and "imu" in self.modules():
+                self.imu.reset()
+                self.imu.tell("启动未完成，请查看上方提示。", "warn")
+        elif action == "parallel_rate":
+            self.show_iic_preview(result)
+            self.measure_preview()
+        elif action in ("deploy", "preview"):
+            self.clear_frequency()
+            self.show_iic_preview(result)
+        elif action == "imu_remove":
+            self.state.set("IMU 文件已删除" if result else "板端没有 IMU 部署")
+            self.notice.set("RGB 和 ToF 部署保持不变。")
+        elif action == "verify":
+            self.state.set("SSH 登录验证通过")
+            self.notice.set(result)
+        elif action == "rate":
+            self.state.set("帧率校验通过")
+            self.notice.set("15 Hz 和 30 Hz 两档帧率校验均通过。")
+        else:
+            self.state.set("板端部署已删除" if result else "板端没有一键部署文件")
+            self.notice.set("需要预览时，请点击「一键部署并预览」。")
+        if self.restore_warnings:
+            self.notice.set(" · ".join([self.notice.get(), *self.restore_warnings]))
+        self.log_message(" · ".join(filter(None, (self.state.get(), self.notice.get()))))
+        if self.close_after_preview:
+            self.close()
+
+    def show_iic_preview(self, preview):
+        self.iic_preview = preview
+        self.preview_state = None
+        config = preview.config
         self.iic_previous_controls = (self.vars["bus"].get(), self.bus_note.get(), self.readback_text.get())
-        for key, value in self.iic_preview.config.items():
-            self.vars[key].set(str(value))
+        selected = preview.modules
+        if "tof" in selected:
+            for key, value in self.iic_preview.config.items():
+                self.vars[key].set(str(value))
         for widget in self.parameter_widgets:
             widget.configure(state="disabled")
         self.active = True
@@ -1633,14 +2317,73 @@ class App:
         self.reset_rgb_view()
         bus = config["bus"].upper()
         signal = "开启" if config["bus"] == "spi" else "关闭"
-        self.bus_note.set(f"{bus} 双路预览 · signal {signal} · 修改参数后点击应用")
+        port_state = "临时启用" if preview.session.port else "沿用原端口"
+        camera = preview.session.camera
+        camera_note = (f"\n已接管 rkipc（原 PID {camera.pid}），断开后恢复"
+                       if camera else "")
+        if "imu" in selected:
+            self.imu.attach(preview.session.imu)
+        elif "imu" in preview.failures:
+            self.imu.tell(preview.failures["imu"], "error")
+        self.bus_note.set(f"{bus} ToF · {port_state} · signal {signal}{camera_note}")
         self.readback_text.set("等待 ToF 寄存器读回与 IPC 首帧")
-        self.state.set(f"正在启动 {bus} ToF {config['resolution']} / {config['accuracy']} 和 RGB…")
-        self.notice.set("通过 SSH 连接当前 RV1103，正在等待两路首帧。")
+        self.state.set(f"{self.selected_label(selected)} · 正在等待所选模块数据…")
+        self.notice.set("")
         self.rgb_status.set("等待首帧 · 2304×1296 H.265")
+        self.refresh_preview_state(preview)
+
+    def refresh_preview_state(self, preview):
+        """Keep failed tiles visible and judge readiness by the surviving streams."""
+        if self.busy or not self.active:
+            return
+        ready = self.ready_modules() and not preview.recovering
+        state = (preview.modules, ready, preview.recovering, tuple(preview.failures))
+        if self.preview_state == state:
+            return
+        self.preview_state = state
+        active = self.selected_label(preview.modules)
+        if not preview.failures:
+            if ready and "tof" not in preview.modules:
+                self.state.set(active + " · 已连接")
+            self._buttons()
+            return
+        if "rgb" in preview.failures:
+            self.rgb_last = None
+            self.rgb_arrivals.clear()
+            self.rgb_presented_times.clear()
+            self.rgb_status.set("RGB 未启动 · " + preview.failures["rgb"])
+            self.draw_rgb()
+        if "tof" in preview.failures:
+            if self.capture:
+                self.cancel_capture()
+            self.last = self.last_ns = None
+            self.last_arrival = 0
+            self.tof_pairs.clear()
+            self.history.clear()
+            self.trend.delete("all")
+            for view in self.maps:
+                view.empty_message = "ToF 未启动"
+                view.empty_reason = preview.failures["tof"]
+            self.readback_text.set("ToF 未启动，未收到参数读回")
+            self.bus_note.set("ToF · " + preview.failures["tof"])
+            self.draw_frame()
+        elif "tof" in preview.modules and not self.last:
+            self.bus_note.set("SPI ToF · 等待独立采集")
+        text = active + (" · 采集中" if ready else " · 等待首帧")
+        self.state.set(text)
+        self.notice.set("  ".join([self.failure_text(preview), *self.restore_warnings]))
+        if ready:
+            self.log_message(active + " 继续采集。")
         self._buttons()
 
+    @staticmethod
+    def failure_text(preview):
+        return "  ".join(parallel_rate.NAMES[key] + " 未启动 · " + detail
+                         for key, detail in preview.failures.items())
+
     def clear_iic_frames(self, text):
+        for window in self.layout.windows.values():
+            window.show_rate(live=True)
         self.last = self.rgb_last = None
         self.tof_pairs.clear()
         self.history = []
@@ -1652,34 +2395,51 @@ class App:
         self.trend.delete("all")
         for view in self.maps:
             view.empty_message = text
+            view.empty_reason = ""
         self.draw_frame()
         self.draw_rgb()
 
     def stop_iic_preview(self):
         if self.iic_preview.stopping is None:
+            if self.rate_job:
+                self.parallel_cancel.set()
+                self.finish_frequency({}, "操作员停止采集", release=False)
             self.iic_preview.request_stop()
             self.active = False
             self.busy = True
-            self.clear_iic_frames("正在停止双路预览")
-            self.state.set("正在应用 ToF 参数，等待板端释放采集…" if self.iic_next_config else "正在停止双路预览，等待板端退出…")
+            if "imu" in self.modules() and not self.iic_next_config:
+                self.imu.reset()
+                self.imu.tell("正在停止 IMU，等待确认 IIC3 已恢复…")
+            self.clear_iic_frames("正在停止预览")
+            self.state.set("正在应用 ToF 参数，等待板端释放采集…" if self.iic_next_config else "正在停止所选模块，等待板端退出…")
             self._buttons()
 
     def poll_iic_preview(self):
         preview = self.iic_preview
         now = time.monotonic()
-        status = preview.process.poll()
+        status = preview.status
         if status is None:
-            if preview.stopping is not None and now - preview.stopping > 8:
-                preview.process.terminate()
-            elif not (self.last and self.rgb_presented_times) and not self.busy and now - preview.started > 35:
+            self.refresh_preview_state(preview)
+            if preview.stopping is not None and now - preview.stopping > (55 if preview.recovering else 8):
+                preview.last_error = "停止超时，已断开 SSH，请核对板端采集状态。"
+                status = -1
+            elif not self.ready_modules() and not self.busy and now - preview.started > 35:
                 self.notice.set("首帧未就绪 · " + (preview.last_error or "请检查板端和网络"))
-            return
+            if status is None:
+                return
+        if self.rate_job:
+            self.finish_frequency({}, preview.last_error or "采集提前退出", release=False)
+            self.parallel_cancel.set()
         preview.request_stop()
         self.iic_preview = None
         self.active = self.busy = False
         expected = status in (0, 143)
         next_config, self.iic_next_config = self.iic_next_config, None
-        self.stop_reason = "双路预览已停止" if expected else "双路预览已退出（SSH %d）" % status
+        label = self.selected_label(preview.modules) if self.connection_mode.get() == SOC_V11 else "双路预览"
+        self.stop_reason = label + (" 已停止" if expected else " 已退出（SSH %d）" % status)
+        if "imu" in self.modules() and not (next_config and expected and not self.close_after_preview):
+            self.imu.reset()
+            self.imu.tell("已停止 · 暂无实时数据" if expected else (preview.last_error or "采集中断"), "info" if expected else "error")
         self.notice.set("当前无实时画面。" if expected else (preview.last_error or "请检查板卡地址、SSH 和采集设备占用状态。"))
         self.state.set(self.stop_reason)
         self.log_message(self.stop_reason + " · " + self.notice.get())
@@ -1694,15 +2454,37 @@ class App:
             widget.configure(state="readonly" if isinstance(widget, ttk.Combobox) else "normal")
         self.bus_note.set(bus_note)
         self.readback_text.set(readback)
-        self.clear_iic_frames("双路预览已停止")
+        self.clear_iic_frames("预览已停止")
         self._buttons()
-        if self.close_after_preview:
-            self.close()
-        elif next_config and expected:
-            self.start_iic_preview(next_config)
+        if next_config and expected and not self.close_after_preview:
+            self.start_iic_preview(next_config, preview.session)
+        elif preview.session.port is not None or preview.session.camera is not None or preview.session.imu is not None:
+            self.busy = True
+            self.ssh_action = "release"
+            exit_error = "" if expected else self.notice.get()
+            self.state.set("预览已退出，正在恢复采集前的状态…")
+            self._buttons()
+
+            def release():
+                try:
+                    preview.session.close()
+                finally:
+                    self.output.put(("resources_released", exit_error))
+
+            threading.Thread(target=release, daemon=True).start()
+        else:
+            threading.Thread(target=preview.session.close, daemon=True).start()
+            if self.close_after_preview:
+                self.close()
 
     def close(self):
-        if self.preview_deploy_active or self.preview_remove_active or self.rate_check_active:
+        if self.tri.job:
+            self.tri.closing = True
+            self.tri.stop()
+            return
+        self.ssh_closing.set()
+        self.parallel_cancel.set()
+        if self.ssh_action:
             self.close_after_preview = True
             self.state.set("等待板端操作结束后关闭…")
             return
@@ -1710,13 +2492,17 @@ class App:
             self.close_after_preview = True
             self.stop_iic_preview()
             return
+        if self.close_after_preview and self.restore_warnings:
+            messagebox.showwarning("未确认恢复", "\n".join(self.restore_warnings), parent=self.root)
         self.rtsp_worker.stop()
         self.cancel_capture()
         self.busy = True
         self._buttons()
         self.state.set("正在停止测量并恢复中间件…")
         self.worker.commands.put(("quit", ()))
-        self.root.after(30000, self.close_timeout)
+        if getattr(self,"close_timer",None):
+            self.root.after_cancel(self.close_timer)
+        self.close_timer=self.root.after(30000, self.close_timeout)
 
     def open_sync_startup(self):
         import subprocess
@@ -1747,6 +2533,7 @@ class App:
         self.rgb_status.set("RGB 预览已停止；ToF 状态保持不变")
 
     def close_timeout(self):
+        self.close_timer=None
         if self.root.winfo_exists():
             self.log_message("恢复请求尚未完成；网络中断时板端会话超时会执行恢复。")
             self.busy = False
@@ -1756,14 +2543,25 @@ class App:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--settings", default=str(Path(__file__).with_name("connection.json")))
-    parser.add_argument("--iic-h265-preview", action="store_true", help="在原工作台启动 RV1103 双路预览")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--iic-h265-preview", action="store_true", help="在原工作台启动 RV1103 双路预览")
+    modes.add_argument("--imu", action="store_true", help="只勾选 IMU，不自动连接开发板")
     args = parser.parse_args()
     settings_path = Path(args.settings)
     settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.exists() else {}
+    if not args.imu and not args.iic_h265_preview:
+        settings.setdefault("profile", TRI)
     root = tk.Tk()
     app = App(root, settings)
     if args.iic_h265_preview:
+        app.connection_mode.set(IIC_PREVIEW)
+        app._buttons()
         root.after_idle(app.toggle_iic_preview)
+    if args.imu:
+        app.connection_mode.set(SOC_V11)
+        for key, var in app.module_vars.items():
+            var.set(key == "imu")
+        app._buttons()
     root.mainloop()
 
 
