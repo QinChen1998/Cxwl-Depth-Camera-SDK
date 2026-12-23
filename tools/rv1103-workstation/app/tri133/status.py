@@ -93,6 +93,7 @@ class StatusStrip(tk.Frame):
         self.compact = None
         self.tight = False
         self.target = 15
+        self.preset = None
         self.bind("<Configure>", self.arrange)
 
     @staticmethod
@@ -127,7 +128,8 @@ class StatusStrip(tk.Frame):
 
     def criteria(self):
         target=self.target
-        self.test_title.configure(text=f"{TEST_SECONDS} 秒测频"+("" if self.tight else f" · {target} Hz"))
+        preset=f" · ID {self.preset}" if self.preset is not None and not self.compact else ""
+        self.test_title.configure(text=f"{TEST_SECONDS} 秒测频"+("" if self.tight else f" · {target} Hz")+preset)
         for name,(_,_,_,rule) in self.results.items():
             standard="≥ 1704 Hz" if name=="IMU" else f"{target*.97:.2f} – {target*1.03:.2f} Hz"
             rule.configure(text=("" if self.tight else "标准 ")+standard,
@@ -177,6 +179,7 @@ class StatusStrip(tk.Frame):
             passed = result["status"]=="RATE_PASS"
             bg,fg = ("#d9f6ec",GREEN) if passed else ("#ffe9ec",RED)
             self.target=result["target_hz"]
+            self.preset=result.get("preset")
             self.criteria()
             self.summary.configure(bg=bg)
             self.test_title.configure(fg=fg,bg=bg)

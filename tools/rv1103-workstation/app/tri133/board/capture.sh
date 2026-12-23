@@ -5,8 +5,14 @@ lock=/run/rv1103_rgb_tof_v1_3.lock
 mkdir "$lock" || exit 1
 trap 'rmdir "$lock"' EXIT
 mode=$TRI_SYNC;period=$TRI_PERIOD
-frames=$1; seconds=0
-if [ "$frames" -gt 0 ];then seconds=$((frames/(TRI_HZ-2)+35));fi
+frames=$1; seconds=$((frames/(TRI_HZ-2)+35))
+# The requested period is a lower bound. Dual / long range and larger
+# 30 Hz profiles can exceed it. Keep the finite frame limit in tri_consumer.
+case "$TRI_MODE:$TRI_HZ" in
+  0:15|2:15|5:15|6:15|8:15|9:15|11:15|12:15|5:30|6:30) ;;
+  *) seconds=$((frames/5+35));;
+esac
+if [ "$frames" -eq 0 ];then seconds=0;fi
 gp='';cp='';pp='';en_owned=0;run=''
 exposure=$(v4l2-ctl -d /dev/v4l-subdev2 --get-ctrl=exposure | awk '{print $2}')
 gain=$(v4l2-ctl -d /dev/v4l-subdev2 --get-ctrl=analogue_gain | awk '{print $2}')
@@ -50,7 +56,9 @@ export TMF_HOST_READBACK="$run/readback.json"
 unset SYNC_PHASE_OPEN_LOOP SYNC_GPIO6_GATE SYNC_EXTERNAL_PWM SYNC_LOCK_AE
 mkfifo "$run/data.fifo"
 "$root/bin/tri_control" <"$run/data.fifo" >"$TRI_PHASE" & pp=$!
-"$root/bin/tof_sync_driver" -m -b 1 -d "$TRI_MODE" -p "$period" -t "$seconds" -i 600 -s 100 -o 1 -r 6 --socket "$run/tof.sock" --quiet -g >"$run/data.fifo" 2>&1 &
+set -- -m -b 1 -d "$TRI_MODE" -p "$period" -t "$seconds" -i 600 -s 100 -o 1 -r 6 --socket "$run/tof.sock" --quiet
+[ "$TRI_SIGNAL" = off ] || set -- "$@" -g
+"$root/bin/tof_sync_driver" "$@" >"$run/data.fifo" 2>&1 &
 gp=$!
 for n in $(seq 1 100);do [ ! -S "$run/tof.sock" ] || break;kill -0 "$gp";sleep .1;done
 [ -S "$run/tof.sock" ]

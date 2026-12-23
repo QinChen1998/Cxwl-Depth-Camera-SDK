@@ -1778,8 +1778,9 @@ class App:
                 100*z["valid_fraction"], "%.2f" % z["mean_mm"] if z["mean_mm"] is not None else "—",
                 "%.2f" % z["std_mm"] if z["std_mm"] is not None else "—"))
         signal = f.get("signal")
-        self.zone_text.set(self.zone_text.get() + " · signal强度=%s · 总线=%s" % (
-            str(signal[i]) if f.get("signal_present") and signal is not None else "未提供", f["config"]["bus"].upper()))
+        if f.get("signal_present") and signal is not None:
+            self.zone_text.set(self.zone_text.get()+f" · signal强度={signal[i]}")
+        self.zone_text.set(self.zone_text.get()+" · 总线="+f["config"]["bus"].upper())
         self.draw_trend()
 
     def draw_trend(self):

@@ -141,7 +141,7 @@ int main(int argc, char **argv) {
             minDelivered = min(minDelivered, (j - lo) * 24);
         }
         cout << fixed << setprecision(6) << "n=" << rows << " accepted=" << passed << " invalid=" << invalid
-             << " first_s=" << (first_ok - start) / 1e9 << " steady=" << steady << " fail=" << over
+             << " first_s=" << (first_ok ? (first_ok - start) / 1e9 : -1.) << " steady=" << steady << " fail=" << over
              << " rgb_tof_ms=" << rt / 1e6 << " rgb_imu_ms=" << ri / 1e6 << " tof_imu_ms=" << ti / 1e6
              << " max_second_fit_delta_ms=" << late / 1e6 << " max_publish_delta_ms=" << raw_latency / 1e6
              << " fifo_peak_words=" << peak << " longest_batch_ms=" << longest / 1e6

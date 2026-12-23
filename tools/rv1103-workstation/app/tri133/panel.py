@@ -12,14 +12,17 @@ from types import SimpleNamespace
 
 from theme import COLORS
 from tools.iic_h265_preview.imu import Sample
-from . import DIAG, FRAME, PREVIEW, Session, Settings, TEST_SECONDS, devices, rate
+from . import DIAG, FRAME, PREVIEW, PRESETS, Session, Settings, TEST_SECONDS, devices, rate
 from .status import StatusStrip
 
 TRI = "V1.3.3 · ADB"
-MODES = ("15 Hz · 48×32", "30 Hz · 16×16")
+MODES = ("15 Hz", "30 Hz")
+SIZES = ("自动","8x8","16x16","32x32","48x32")
+NAMES = {"standard":"普通精度", "high":"高精度", "dual":"双模式",
+         "long-range":"长距", "long-range-dual":"长距双模式"}
 VIDEO = ("预览 384×216", "H.265 2304×1296")
 SYNCS = ("phase","int","off")
-LEVELS = ("普通精度", "高精度")
+LEVELS = tuple(NAMES.values())
 IQ = ("使用已保存 IQ", "标定试拍", "重新标定并保存")
 REASONS = ("缺相位", "帧号或 SOF 异常", "缺 IMU", "上界超限", "序号变化", "等待锁定", "像素异常")
 
@@ -44,13 +47,14 @@ def decode(job, kind, meta, payload, video=None):
     ranges = struct.unpack_from(f"<{n}H", payload, 124536)
     mask = int.from_bytes(payload[132216:132216+n//8], "little")
     sync = "FRAME" if kind == FRAME else "PREVIEW"
-    params = dict(resolution=f"{cols}x{rows}", accuracy="high" if job.cfg.high else "standard",
+    signal=bool(cfg.get("signal",job.cfg.signal))
+    params = dict(resolution=f"{cols}x{rows}", accuracy=job.cfg.accuracy, preset=job.cfg.mode_id,signal=signal,
                   bus="spi", threshold=6, period_ms=cfg["period_ms"], iterations=600, short_iterations=100)
     tof = dict(sensor_id=job.serial, rows=rows, cols=cols, sequence=meta.seq,
                monotonic_ns=meta.center or meta.publish, flags=1, config=params, temperature="—",
-               warning_flags=meta.warning, signal_present=True, range_uq2=ranges,
+               warning_flags=meta.warning, signal_present=signal, range_uq2=ranges,
                distance_mm=[v/4 for v in ranges], valid=[bool(mask & (1<<i)) for i in range(n)],
-               snr=list(payload[127608:127608+n]), signal=struct.unpack_from(f"<{n}H",payload,129144),
+               snr=list(payload[127608:127608+n]), signal=struct.unpack_from(f"<{n}H",payload,129144) if signal else None,
                kind=sync, meta=meta._asdict(), fov_correction=None)
     rgb = dict(image=picture, arrival=time.monotonic(), sequence=meta.rgb_id,
                monotonic_ns=meta.rgb, kind=sync, meta=meta._asdict(), format="H.265" if job.cfg.h265 else "NV12", size=list(picture.size))
@@ -72,6 +76,9 @@ class TriPanel:
         self.video = tk.StringVar(value=VIDEO[0])
         self.sync = tk.StringVar(value=SYNCS[0])
         self.last_mode = MODES[0]
+        self.size = tk.StringVar(value=SIZES[0])
+        self.signal = tk.BooleanVar(value=True)
+        self.last_phase_capable = True
         self.accuracy = tk.StringVar(value=LEVELS[0])
         self.iq = tk.StringVar(value=IQ[0])
         self.bar = ttk.Frame(app.connection, style="Card.TFrame")
@@ -80,13 +87,18 @@ class TriPanel:
         self.options = ttk.Frame(app.connection, style="Card.TFrame")
         self.format = ttk.Combobox(self.bar,width=18,values=VIDEO,textvariable=self.video,state="readonly")
         self.policy = ttk.Combobox(self.options,width=7,values=SYNCS,textvariable=self.sync,state="readonly")
-        self.hz = ttk.Combobox(self.options, width=15, values=MODES, textvariable=self.mode, state="readonly")
+        self.hz = ttk.Combobox(self.options, width=6, values=MODES, textvariable=self.mode, state="readonly")
+        self.dimensions = ttk.Combobox(self.options,width=7,values=SIZES,textvariable=self.size,state="readonly")
+        self.photons = ttk.Checkbutton(self.options,text="光子强度",variable=self.signal,command=self.sync_fields)
         self.level = ttk.Combobox(self.options, width=10, values=LEVELS, textvariable=self.accuracy, state="readonly")
-        self.deploy = ttk.Button(self.options, text="一键部署并预览", command=self.start, style="Primary.TButton")
-        self.test = ttk.Button(self.options, text="频率测试", command=self.test_rate)
-        self.end = ttk.Button(self.options, text="停止并恢复", command=self.stop, style="Danger.TButton")
-        for item in (self.device, self.refresh, self.format, self.hz, self.level, self.policy, self.deploy, self.test, self.end):
+        self.actions=ttk.Frame(self.options,style="Card.TFrame")
+        self.deploy = ttk.Button(self.actions, text="一键部署并预览", command=self.start, style="Primary.TButton")
+        self.test = ttk.Button(self.actions, text="频率测试", command=self.test_rate)
+        self.end = ttk.Button(self.actions, text="停止并恢复", command=self.stop, style="Danger.TButton")
+        for item in (self.device, self.refresh, self.format, self.hz,self.dimensions,self.level,self.photons,
+                     self.policy,self.deploy,self.test,self.end):
             item.pack(side="left", padx=(0,5))
+        self.actions.pack(side="left")
         self.extra = ttk.Frame(control, style="Card.TFrame")
         ttk.Label(self.extra, text="相机 IQ", style="Card.TLabel").grid(row=1,column=0,sticky="w")
         self.startup = ttk.Combobox(self.extra, values=IQ, textvariable=self.iq,width=15,state="readonly")
@@ -96,7 +108,7 @@ class TriPanel:
         ttk.Label(self.extra, text="SPI0 · 10 MHz    /    IMU · IIC3 400 kHz\n单模块或自定义参数请切换到 SoC V1.1",
                   style="MetricCaption.TLabel").grid(row=3,columnspan=2,sticky="w")
         self.hz.bind("<<ComboboxSelected>>", self.sync_fields)
-        for picker in (self.level, self.policy, self.format):
+        for picker in (self.dimensions, self.level, self.policy, self.format):
             picker.bind("<<ComboboxSelected>>", self.sync_fields)
         for w in app.parameter_widgets[:2]:
             w.bind("<<ComboboxSelected>>", self.from_sidebar, add="+")
@@ -134,7 +146,16 @@ class TriPanel:
             self.app.notice.set("")
 
     def arrange(self, width):
-        side = "bottom" if width<1280 else "left"
+        side = "bottom" if width<1490 else "left"
+        action_side="bottom" if width<890 else "left"
+        if self.actions.pack_info()["side"]!=action_side:
+            self.actions.pack_forget()
+            if action_side=="bottom":
+                self.actions.pack(side="bottom",before=self.hz,anchor="w",pady=(4,0))
+            else:
+                self.actions.pack(side="left")
+        self.device.configure(width=12 if width<620 else 19)
+        self.format.configure(width=13 if width<620 else 18)
         if not self.options.winfo_manager() or self.options.pack_info()["side"]!=side:
             self.options.pack_forget()
             if side=="bottom":
@@ -158,7 +179,7 @@ class TriPanel:
             for w in (a.ip_label,a.host_entry,a.actions):
                 w.pack_forget()
             self.bar.pack(side="left")
-            a.parameter_widgets[0].configure(values=("48x32","16x16"))
+            a.parameter_widgets[0].configure(values=SIZES[1:])
             self.control.configure(text="V1.3.3 · ToF 采集参数")
             a.preview_options.grid_remove()
             a.bus_label.grid_remove()
@@ -167,6 +188,7 @@ class TriPanel:
             self.scan()
         else:
             self.strip.pack_forget()
+            self.signal_tab(True)
             a.state_label.pack(after=a.connection,anchor="w",pady=(2,1))
             self.selection=a.module_vars["imu"].get()
             for w in (self.options,self.bar):
@@ -180,33 +202,64 @@ class TriPanel:
                 for key,val in prior.items():
                     mapping[key].set(val)
             a.parameter_widgets[0].configure(values=("8x8","16x16","32x32","48x32"))
+            a.parameter_widgets[1].configure(values=("standard","high"))
             for w in a.parameter_widgets:
                 w.configure(state="readonly" if isinstance(w,ttk.Combobox) else "normal")
             a.apply_btn.configure(text="应用参数 / 切换模式")
             a.readback_text.set("尚未读回")
             a.summary.set("尚未采样。校正效果须在另一已知距离下独立验证。")
             a.layout.windows["rgb"].annotate("")
+            a.layout.windows["tof"].annotate("")
             a.clear_iic_frames("等待深度数据")
             a.rate_check_btn.pack(fill="x",before=a.test_page.pack_slaves()[0],pady=(8,0))
 
     def from_sidebar(self, event):
         if self.enabled:
-            self.mode.set(MODES[int(self.app.vars["resolution"].get()=="16x16")])
-            self.accuracy.set(LEVELS[int(self.app.vars["accuracy"].get()=="high")])
+            self.size.set(self.app.vars["resolution"].get())
+            self.accuracy.set(NAMES[self.app.vars["accuracy"].get()])
             self.sync_fields()
+
+    def signal_tab(self,show):
+        tabs=self.app.tabs
+        if not show and tabs.select() and tabs.index(tabs.select())==4:
+            tabs.select(0)
+        tabs.tab(4,state="normal" if show else "hidden")
+
+    def selected_settings(self):
+        hz=15 if self.mode.get()==MODES[0] else 30
+        size=self.size.get()
+        if size==SIZES[0]:
+            size="48x32" if hz==15 else "16x16"
+        mode=next(i for i,(dims,kind,_) in enumerate(PRESETS)
+                  if dims==size and NAMES[kind]==self.accuracy.get())
+        return Settings(hz=hz, high=self.accuracy.get()==LEVELS[1],imu="imu" in self.app.modules(),
+                        iq=IQ.index(self.iq.get()),take=self.app.auto_camera.get(),h265=self.video.get()==VIDEO[1],
+                        sync=self.sync.get(),preset=mode,signal=self.signal.get())
 
     def sync_fields(self, event=None):
         a=self.app
         preview=self.mode.get()==MODES[1]
         if self.last_mode!=self.mode.get():
             self.last_mode=self.mode.get()
-            self.sync.set("int" if preview else "phase")
+            self.size.set(SIZES[0])
+        choices=tuple(NAMES) if self.size.get()=="8x8" else tuple(NAMES)[:3]
+        self.level.configure(values=tuple(NAMES[k] for k in choices))
+        a.parameter_widgets[1].configure(values=choices)
+        if self.accuracy.get() not in (NAMES[k] for k in choices):
+            self.accuracy.set(LEVELS[0])
+        capable=not preview and self.accuracy.get() in LEVELS[:2]
+        if capable!=self.last_phase_capable:
+            self.sync.set("phase" if capable else "int")
+        self.last_phase_capable=capable
+        if not capable and self.sync.get()=="phase":
+            self.sync.set("int")
         if preview:
             self.video.set(VIDEO[0])
-        self.policy.configure(values=SYNCS[1:] if preview else SYNCS)
+        self.policy.configure(values=SYNCS if capable else SYNCS[1:])
         self.format.configure(state="disabled" if preview else "readonly")
-        for key,val in dict(resolution="16x16" if preview else "48x32",bus="spi",period_ms=33 if preview else 66,
-                            accuracy="high" if self.accuracy.get()==LEVELS[1] else "standard",
+        cfg=self.selected_settings()
+        for key,val in dict(resolution=cfg.resolution,bus="spi",period_ms=33 if preview else 66,
+                            accuracy=cfg.accuracy,
                             iterations=600,short_iterations=100,threshold=6).items():
             a.vars[key].set(str(val))
         if self.job:
@@ -216,18 +269,27 @@ class TriPanel:
 
     def idle(self):
         a=self.app
+        cfg=self.selected_settings()
+        self.signal_tab(cfg.signal)
         self.strip.reset("imu" in a.modules(),self.sync.get()=="phase")
         a.state.set(f"{self.mode.get()}  ·  {self.accuracy.get()}  ·  {self.sync.get()}  ·  {a.selected_label()}")
         a.phase.set("●  未连接")
-        a.notice.set("")
+        a.notice.set(self.profile_hint(cfg))
         a.frequency_text.set("非同步预览" if self.sync.get()!="phase" else "同步上界 < 5 ms")
         a.frequency_time.set("IMU ≥ 1704 Hz" if "imu" in a.modules() else "IMU 未启用")
         a.summary.set("TRI1 · 仅同步帧可用于配对分析")
-        a.readback_text.set("等待板端确认")
+        a.readback_text.set(f"请求 {cfg.hz} Hz · ID {cfg.mode_id} · {cfg.resolution} · {NAMES[cfg.accuracy]}")
+        a.layout.windows["tof"].annotate(f"{cfg.resolution} · ID {cfg.mode_id}")
         a.imu.tell("IMU · 等待全速数据")
         a.layout.windows["rgb"].annotate("H.265" if self.full_video() else "NV12")
         a.png_btn.configure(text="保存原图 PNG" if self.full_video() else "保存预览 PNG")
         a.clear_iic_frames("等待板端数据")
+
+    @staticmethod
+    def profile_hint(cfg):
+        if cfg.accuracy not in ("standard","high") or (cfg.hz==30 and cfg.resolution in ("32x32","48x32")):
+            return f"ID {cfg.mode_id} · {cfg.resolution} · {NAMES[cfg.accuracy]} · 请求 {cfg.hz} Hz，实际频率可能较低。仅预览，不判定同步。"
+        return ""
 
     def full_video(self):
         return self.job.cfg.h265 if self.job else self.video.get()==VIDEO[1]
@@ -245,7 +307,8 @@ class TriPanel:
         for w in (a.mode_widget,self.device,self.startup):
             w.configure(state="disabled" if busy else "readonly")
         self.format.configure(state="disabled" if lock or self.mode.get()==MODES[1] else "readonly")
-        for w in (self.level,self.hz,self.policy,*a.parameter_widgets[:2]):
+        self.photons.configure(state="disabled" if lock else "normal")
+        for w in (self.dimensions,self.level,self.hz,self.policy,*a.parameter_widgets[:2]):
             w.configure(state="disabled" if lock else "readonly")
         for w in (*a.parameter_widgets[2:],a.capture_btn,a.cancel_btn,a.build_btn):
             w.configure(state="disabled")
@@ -270,8 +333,7 @@ class TriPanel:
             a.notice.set("请刷新并选择已连接的 ADB 设备")
             self.scan()
             return
-        cfg=Settings(15 if self.mode.get()==MODES[0] else 30,self.accuracy.get()==LEVELS[1],
-                     "imu" in a.modules(),IQ.index(self.iq.get()),None,a.auto_camera.get(),self.video.get()==VIDEO[1],self.sync.get())
+        cfg=self.selected_settings()
         if self.job:
             if cfg==self.job.cfg:
                 a.notice.set("当前已在使用此配置")
@@ -302,8 +364,10 @@ class TriPanel:
         a.active=True
         a.state.set("启动中 · 正在核对板号和部署版本")
         a.phase.set("●  启动中")
-        a.notice.set("")
+        a.notice.set(self.profile_hint(cfg))
         self.strip.reset(cfg.imu,cfg.phase)
+        self.signal_tab(cfg.signal)
+        a.layout.windows["tof"].annotate(f"{cfg.resolution} · ID {cfg.mode_id} · 请求 {cfg.hz} Hz")
         a.frequency_time.set("等待有效画面" if timed else "持续预览")
         a.frequency_text.set(f"{cfg.hz} Hz · {self.accuracy.get()} · {'同步采集' if cfg.phase else '非同步预览'}")
         a.readback_text.set("正在检查实际配置…")
@@ -369,7 +433,8 @@ class TriPanel:
                 a.rgb_status.set("等待板端同步帧 · 已清除上一帧")
                 a.zone_text.set("诊断包无像素")
         a.phase.set("●  "+label)
-        quality="高精度" if self.job.cfg.high else "普通精度"
+        cfg=self.job.cfg
+        quality=f"ID {cfg.mode_id} · {cfg.resolution} · {NAMES[cfg.accuracy]} · 光强{'开' if cfg.signal else '关'}"
         a.readback_text.set(f"TRI1 · profile {self.job.config['profile']} · {quality} · {self.job.config['period_ms']} ms")
         extra=f" · 告警 0x{m.warning:02X}" if m.warning else ""
         if kind==DIAG:
@@ -440,7 +505,7 @@ class TriPanel:
                 lo,hi=group[0][0],group[-1][0]
                 rgb=rate(len(group),lo.rgb,hi.rgb)
                 tof=rate(len(group),lo.center,hi.center) if job.cfg.phase and lo.center and hi.center else rate(len(group),lo.publish,hi.publish)
-                a.layout.windows["tof"].show_rate(f"{tof:.2f} Hz",live=True)
+                a.layout.windows["tof"].show_rate(f"{tof:.2f} Hz · {job.cfg.resolution} · ID {job.cfg.mode_id}",live=True)
                 a.layout.windows["rgb"].show_rate(f"{rgb:.2f} Hz",live=True)
                 counts=f"ToF {tof:.2f} · RGB {rgb:.2f} Hz"
                 hz=None
@@ -489,6 +554,8 @@ class TriPanel:
         a.frequency_label.configure(foreground=COLORS[tone])
         done=status in ("RATE_PASS","RATE_FAIL")
         self.strip.clear_rates()
+        self.signal_tab(self.signal.get())
+        a.layout.windows["tof"].annotate(f"{self.selected_settings().resolution} · ID {self.selected_settings().mode_id}")
         self.strip.counts(job.stream.gaps,job.stream.breaks,job.stream.drops)
         test=job.stream.test
         if test and test.result:
@@ -497,7 +564,7 @@ class TriPanel:
             self.strip.message("频率测试未完成","本次没有有效的 120 秒测试结果")
         a.frequency_time.set(f"{TEST_SECONDS} / {TEST_SECONDS} 秒" if done else "已停止")
         result=job.result
-        a.state.set(f"{verdict} · {job.cfg.hz} Hz · {'高精度' if job.cfg.high else '普通精度'} · "+str(job.directory))
+        a.state.set(f"{verdict} · {job.cfg.hz} Hz · {job.cfg.resolution} · {NAMES[job.cfg.accuracy]} · "+str(job.directory))
         a.notice.set(job.error or job.iq or ("非同步预览，无同步判定" if not job.cfg.phase else ""))
         a.log_message(a.state.get(),tone)
         a.frequency_text.set(job.completed if done else verdict)

@@ -39,7 +39,11 @@ class LiveTest(unittest.TestCase):
             job.recoverable=False
             panel.closing=False
             panel.pending=tri.Settings(high=True) if switching else None
+            panel.app.layout.windows={"tof":Mock()}
+            panel.selected_settings.return_value=panel.pending or job.cfg
             TriPanel.finish(panel)
+            cfg=panel.selected_settings.return_value
+            panel.app.layout.windows["tof"].annotate.assert_called_once_with(f"{cfg.resolution} · ID {cfg.mode_id}")
             if switching:
                 panel.launch.assert_called_once_with(tri.Settings(high=True))
             else:

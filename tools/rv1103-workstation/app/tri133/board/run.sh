@@ -2,19 +2,21 @@
 set -eu
 cd "$(dirname "$0")"
 usage() {
- echo "sh run.sh [--continuous | --frames N] [--take-camera] [--tof-hz 15|30] [--tof-period-ms 33|34|66] [--tof-accuracy standard|high] [--sync-mode phase|int|off] [--imu i2c|off] [--rgb-startup saved|verify|recalibrate] [--h265 (15 Hz only)]"
+ echo "sh run.sh [--continuous | --frames N] [--take-camera] [--tof-hz 15|30] [--tof-period-ms 33|34|66] [--tof-signal on|off] [--sync-mode phase|int|off] [--imu i2c|off] [--rgb-startup saved|verify|recalibrate] [--h265 (15 Hz only)]"
+ echo "ToF: --tof-mode 0..13 OR --tof-resolution auto|8x8|16x16|32x32|48x32 --tof-accuracy standard|high|long-range|dual|long-range-dual (long-range variants: 8x8 only)"
 }
 if [ "$#" = 1 ] && [ "$1" = --help ];then usage;exit;fi
 continuous=0
 if [ "${1:-}" = --continuous ];then continuous=1;shift;fi
 values=$(./bin/tri_config "$@") || { usage >&2;exit 2; }
 set -- $values
-[ "$#" = 11 ] || exit 2
+[ "$#" = 14 ] || exit 2
+export TRI_RESOLUTION=${12} TRI_SIGNAL=${13} TRI_STEP=${14}
 export TRI_H265=${11}
 frames=$1;take=$2
 if [ "$continuous" = 1 ];then frames=0; echo "CONTINUOUS until stopped";fi
 export TRI_HZ=$3 TRI_MODE=$4 TRI_IMU=$5 TRI_SYNC=$6 TRI_IQ=$7 TRI_PROFILE=$8 TRI_ACCURACY=$9 TRI_PERIOD=${10}
-echo "PROFILE spi hz=$3 preset=$4 imu_i2c=$5 sync=$6 iq=$7 accuracy=$9 period_ms=$TRI_PERIOD h265=$TRI_H265"
+echo "PROFILE spi hz=$3 preset=$4 imu_i2c=$5 sync=$6 iq=$7 accuracy=$9 period_ms=$TRI_PERIOD h265=$TRI_H265 resolution=$TRI_RESOLUTION signal=$TRI_SIGNAL step=$TRI_STEP profile=$TRI_PROFILE"
 test -L /sys/bus/i2c/devices/4-0030/driver
 if pidof tri_imu tri_consumer tof_driver tof_sync_driver irq_driver preview_consumer algorithm_consumer >/dev/null; then echo "Sensor busy";exit 1;fi
 [ ! -e /run/rv1103_rgb_tof_v1_3.lock ] || exit 1
@@ -40,7 +42,7 @@ cleanup(){
   pidof rkipc || echo "Camera restore error" >&2
  fi
  rm -f "$TRI_FIFO" "$TRI_PHASE"
- for n in reader ready stop data.fifo tof.sock ae.ready readback.json board.txt restore.txt;do rm -f "$TRI_DIR/$n";done
+ for n in reader ready stop data.fifo tof.sock ae.ready readback.json board.txt restore.txt pair.anchor pair.anchor.tmp;do rm -f "$TRI_DIR/$n";done
  rmdir "$TRI_DIR" || echo "Check $TRI_DIR"
  if [ "$launch_owned" = 1 ];then rmdir "$launch_lock" || echo "Lock restore error" >&2;fi
  echo TRI_STOPPED

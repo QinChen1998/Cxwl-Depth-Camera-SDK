@@ -35,7 +35,7 @@ int main(int argc,char **argv) {
             }
             return 0;
         }
-        if(argc!=10) throw std::invalid_argument("port(0=config) hz high imu iq frames take_camera h265 sync");
+        if(argc!=12) throw std::invalid_argument("port(0=config) hz high imu iq frames take_camera h265 sync preset signal");
         auto port=number(argv[1],65535), hz=number(argv[2],30);
         auto accuracy=Accuracy(number(argv[3],1));
         Config c=hz==30?Config::preview30(accuracy):Config{};
@@ -48,7 +48,10 @@ int main(int argc,char **argv) {
         c.take_camera=number(argv[7],1)!=0;
         c.h265=number(argv[8],1)!=0;
         c.sync=Sync(number(argv[9],2));
-        if(hz==30 && c.sync==Sync::Phase) throw std::invalid_argument("30 Hz is preview only");
+        if(strcmp(argv[10],"auto")) c.set_mode(number(argv[10],13));
+        c.signal=number(argv[11],1)!=0;
+        if(c.sync==Sync::Phase && (hz!=15 || (c.accuracy!=Accuracy::Standard && c.accuracy!=Accuracy::High)))
+            throw std::invalid_argument("phase requires 15 Hz standard/high");
         c.validate();
         if(!port) {
             auto args=c.arguments();
@@ -57,7 +60,9 @@ int main(int argc,char **argv) {
                 args.erase(args.find(limit),limit.size());
                 args="--continuous "+args;
             }
-            printf("%u %u %u %u %u %s\n",c.profile(),c.mode(),c.rows(),c.columns(),c.period(),args.c_str());
+            const auto wire=Config::decode(c.profile());
+            printf("%u %u %u %u %u %u %u %s\n",wire.profile(),wire.mode(),wire.rows(),wire.columns(),
+                   wire.period(),wire.frame_step(),unsigned(wire.signal),args.c_str());
             return 0;
         }
         _setmode(_fileno(stdout),_O_BINARY);

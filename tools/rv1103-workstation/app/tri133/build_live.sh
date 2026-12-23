@@ -2,7 +2,8 @@
 # Build the workstation copy. Keep the upstream synchronization code intact.
 set -eu
 cd "$(dirname "$0")"
-mw=${MW_DIR:-../../自研RV1103/08_同步中间件交付/RV1103_RGB_TOF_IMU_SYNC}
+mw=${MW_DIR:?Set MW_DIR to the RV1103 V1.3.3 middleware source directory at 789d44a}
+cmp include/tri_config.hpp "$mw/include/tri_config.hpp"
 target=$PWD/board/bin/tri_consumer
 cd "$mw"
 cc=${CC:-/opt/luckfox-pico-sdk/tools/linux/toolchain/arm-rockchip830-linux-uclibcgnueabihf/bin/arm-rockchip830-linux-uclibcgnueabihf-gcc}

@@ -25,6 +25,15 @@ FIELDS = "seq,rgb_id,frame,rgb_ns,center_ns,imu_ns,imu_seq,span_ns,bound_ns,flag
 LIMIT = 5_000_000
 TEST_SECONDS = 120
 
+# UI index and independent command readback check. The bridge uses Config::set_mode.
+PRESETS = (
+    ("8x8","standard",0x40), ("8x8","long-range",0x41), ("8x8","high",0x42),
+    ("8x8","dual",0x40), ("8x8","long-range-dual",0x41),
+    ("16x16","standard",0x43), ("16x16","high",0x44), ("16x16","dual",0x43),
+    ("32x32","standard",0x45), ("32x32","high",0x46), ("32x32","dual",0x45),
+    ("48x32","standard",0x47), ("48x32","high",0x48), ("48x32","dual",0x47),
+)
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -36,10 +45,32 @@ class Settings:
     take: bool = True
     h265: bool = False
     sync: str = ""
+    preset: int | None = None
+    signal: bool = True
+
+    def __post_init__(self):
+        if type(self.preset) is int and 0<=self.preset<len(PRESETS):
+            object.__setattr__(self,"high",self.accuracy=="high")
+
+    @property
+    def mode_id(self):
+        if self.preset is None:
+            return (11 if self.hz==15 else 5)+int(self.high)
+        if type(self.preset) is not int or not 0<=self.preset<len(PRESETS):
+            raise ValueError("ToF 预设编号应为 0～13")
+        return self.preset
+
+    @property
+    def accuracy(self):
+        return PRESETS[self.mode_id][1]
+
+    @property
+    def resolution(self):
+        return PRESETS[self.mode_id][0]
 
     @property
     def sync_mode(self):
-        return self.sync or ("phase" if self.hz==15 else "int")
+        return self.sync or ("phase" if self.hz==15 and self.accuracy in ("standard","high") else "int")
 
     @property
     def phase(self):
@@ -48,23 +79,31 @@ class Settings:
     def bridge(self, port=0):
         return [str(ROOT / "bridge.exe"), str(port), str(self.hz), str(int(self.high)),
                 str(int(self.imu)), str(self.iq), "live" if self.frames is None else str(self.frames), str(int(self.take)),
-                str(int(self.h265)), str(("phase","int","off").index(self.sync_mode))]
+                str(int(self.h265)), str(("phase","int","off").index(self.sync_mode)),
+                "auto" if self.preset is None else str(self.mode_id), str(int(self.signal))]
 
     def configure(self):
         result = sp.run(self.bridge(), capture_output=True, timeout=6, creationflags=FLAGS)
         if result.returncode:
-            raise ValueError("配置无效，30 Hz 仅支持 int/off 且须关闭 H.265。请核对档位。")
-        *numbers, args = result.stdout.decode("ascii").strip().split(" ", 5)
-        if not re.fullmatch(r"[a-z0-9 -]+", args):
+            raise ValueError("配置无效。phase 仅用于 15 Hz 普通或高精度，H.265 仅支持 15 Hz。")
+        *numbers, args = result.stdout.decode("ascii").strip().split(" ", 7)
+        if len(numbers)!=7 or not re.fullmatch(r"[a-z0-9 -]+", args):
             raise ValueError("C++ 配置输出异常")
-        return dict(zip(("profile", "mode", "rows", "cols", "period_ms"), map(int, numbers)), args=args)
+        config=dict(zip(("profile","mode","rows","cols","period_ms","step","signal"),map(int,numbers)),args=args)
+        if (config["mode"]!=self.mode_id or config["signal"]!=self.signal or
+            f"{config['cols']}x{config['rows']}"!=self.resolution or
+            f"--tof-accuracy {self.accuracy} " not in args):
+            raise ValueError("C++ 配置与所选 ToF 预设不符")
+        return config
 
 
 def rate(n, first, last, step=1):
     return (n-step)*1e9/(last-first) if last > first else 0.
 
 
-def info(rows, imu=True, synced=True, hz=15):
+def info(rows, imu=True, synced=True, hz=15, step=None):
+    if step is None:
+        step=2 if hz==15 else 1  # legacy Auto callers
     if not rows:
         return {"n": 0}
     a, b = rows[0][0], rows[-1][0]
@@ -82,9 +121,9 @@ def info(rows, imu=True, synced=True, hz=15):
     prev=a
     for m,_,_ in rows[1:]:
         rgb_gaps+=m.rgb_id!=prev.rgb_id+1
-        tof_gaps+=m.seq!=prev.seq+1 or m.frame!=prev.frame+(2 if hz==15 else 1)
+        tof_gaps+=m.seq!=prev.seq+1 or m.frame!=prev.frame+step
         rgb_lost+=max(0,m.rgb_id-prev.rgb_id-1)
-        tof_lost+=max(0,m.seq-prev.seq-1,(m.frame-prev.frame)//(2 if hz==15 else 1)-1)
+        tof_lost+=max(0,m.seq-prev.seq-1,(m.frame-prev.frame)//step-1)
         prev=m
     return dict(n=len(rows), seconds=(b.rgb-a.rgb)/1e9, delivered=sum(k==FRAME for m,k,g in rows),
                 rgb_gaps=rgb_gaps,tof_gaps=tof_gaps,rgb_lost=rgb_lost,tof_lost=tof_lost,
@@ -141,7 +180,7 @@ class Frequency:
             return False
         with self.lock:
             cfg=stream.cfg
-            stats=info(self.rows,cfg.imu,cfg.phase,cfg.hz)
+            stats=info(self.rows,cfg.imu,cfg.phase,cfg.hz,stream.step)
             imu=rate(self.batches*24,self.first,self.last,24)
             # Use the same checks for the overall verdict and the per-sensor results.
             issues={"ToF":[], "RGB":[]}
@@ -164,7 +203,8 @@ class Frequency:
                 issues["传输"]=[f"发送溢出 {stream.drops-self.drops} 次"]
             good=not any(issues.values())
             self.result=dict(status="RATE_PASS" if good else "RATE_FAIL",seconds=TEST_SECONDS,
-                             target_hz=cfg.hz,issues=issues,
+                             target_hz=cfg.hz,issues=issues,preset=cfg.mode_id,resolution=cfg.resolution,
+                             accuracy=cfg.accuracy,signal=cfg.signal,sync=cfg.sync_mode,h265=cfg.h265,
                              rgb_hz=stats["rgb_hz"],tof_hz=stats["tof_hz"],imu_hz=imu if cfg.imu else None,
                              breaks=stream.breaks-self.breaks,drops=stream.drops-self.drops,details=stats)
             self.rows.clear()
@@ -175,6 +215,9 @@ class Stream:
     def __init__(self, cfg, directory, log):
         self.cfg, self.directory, self.log = cfg, directory, log
         self.live=cfg.frames is None
+        cols,rows=map(int,cfg.resolution.split("x"))
+        self.zones=cols*rows
+        self.step=2 if cols>=32 else 1
         self.rows=deque(maxlen=76) if self.live else []
         self.history=deque(maxlen=400)
         self.test=None
@@ -255,7 +298,7 @@ class Stream:
         if not self.rows:
             self.boot = m.sof0
         gap = bool(prev and (m.rgb_id != prev.rgb_id+1 or m.seq != prev.seq+1 or
-                   m.frame != prev.frame+(2 if self.cfg.hz==15 else 1) or m.rgb <= prev.rgb or
+                   m.frame != prev.frame+self.step or m.rgb <= prev.rgb or
                    (self.cfg.phase and m.epoch != prev.epoch)))
         self.gaps += int(gap)
         if m.warning:
@@ -280,7 +323,9 @@ class Stream:
         elif kind == PREVIEW:
             self.previews += 1
         if kind != DIAG:
-            count = 1536 if self.cfg.hz==15 else 256
+            count = self.zones
+            if not self.cfg.signal and any(data[129144:132216]):
+                raise ValueError("光子关闭时收到非零光强数据")
             self.signal += sum(struct.unpack_from(f"<{count}H",data,129144))
             self.valid += int.from_bytes(data[132216:132216+count//8],"little").bit_count()
         with self.lock:
@@ -373,7 +418,7 @@ class Stream:
         boot=[r for r in self.rows if r[0].rgb<self.boot+30_000_000_000]
         steady=[r for r in self.rows if r[0].rgb>=self.boot+30_000_000_000]
         def summarize(group):
-            return info(group,self.cfg.imu,self.cfg.phase,self.cfg.hz)
+            return info(group,self.cfg.imu,self.cfg.phase,self.cfg.hz,self.step)
         return dict(boot=summarize(boot),steady=summarize(steady),all=summarize(self.rows),samples=self.samples,
                     steady_imu_hz=rate(self.steady_samples,self.steady_first,self.steady_done,24),
                     imu_hz=rate(self.samples,self.first,self.done,24),host_hz=rate(self.samples,self.host0,self.host1,24),
@@ -424,6 +469,7 @@ class Session:
         self.validated=False
         self.recoverable=False
         self.link_lost=False
+        self.readback=None
 
     def log(self,line):
         with self.logs:
@@ -451,7 +497,8 @@ class Session:
                 self.stop.set()
             label="通过" if r["status"]=="RATE_PASS" else "未通过"
             imu=f" · IMU {r['imu_hz']:.2f} Hz" if self.cfg.imu else ""
-            summary=f"{TEST_SECONDS} 秒频率测试{label} · ToF {r['tof_hz']:.3f} Hz · RGB {r['rgb_hz']:.3f} Hz"+imu
+            summary=(f"ID {r['preset']} · {r['resolution']} · {r['accuracy']} · 请求 {r['target_hz']} Hz · "
+                     f"{TEST_SECONDS} 秒频率测试{label} · ToF {r['tof_hz']:.3f} Hz · RGB {r['rgb_hz']:.3f} Hz"+imu)
             self.completed=summary
             self.log(summary+(" · 正在恢复" if self.test_only else " · 持续预览中"))
             path=self.directory/f"frequency_{self.test_index:03d}.json"
@@ -459,6 +506,8 @@ class Session:
 
     def prepare(self):
         self.config=self.cfg.configure()
+        self.stream.step=self.config["step"]
+        self.stream.zones=self.config["cols"]*self.config["rows"]
         self.log(f"{self.serial} · V1.3.3 · {self.config}")
         if self.serial not in devices():
             raise RuntimeError("ADB 设备已离线")
@@ -519,6 +568,11 @@ class Session:
                     continue
                 print(s,file=file,flush=True)
                 self.lines.append(s)
+                if s.startswith('{"verified":'):
+                    try:
+                        self.readback=json.loads(s)
+                    except ValueError:
+                        self.log("ToF 读回格式异常")
                 if re.fullmatch(r"APP_PID=[1-9]\d*",s):
                     self.pid=s.split("=")[1]
                 if s.startswith(("CONTINUOUS","PROFILE ","H265_STATS","RKMPI H265","PROFILE_STATS","TOF_PRESET","IMU ","IQ_","SUMMARY ","RUN_RESTORED","TRI_STOPPED")) or "error" in s.lower():
@@ -579,7 +633,7 @@ class Session:
                         if self.validated or (not self.cfg.iq and time.monotonic()-start>38):
                             self.terminate_owned()
                             sent=True
-                    if not self.stream.live and time.monotonic()-start > self.cfg.frames/self.cfg.hz+180:
+                    if not self.stream.live and time.monotonic()-start > self.cfg.frames/5+180:
                         raise TimeoutError("等待板端结束超时")
                     time.sleep(.08)
                 board.join(5)
@@ -623,6 +677,8 @@ class Session:
         if any(m not in text for m in markers) or re.search(r"restore error|IMU WARNING|exit error",text,re.I):
             cause=next((s for s in self.lines if "ERROR" in s or "restore error" in s),"")
             raise RuntimeError("未确认板端恢复 · "+(cause or " ".join(list(self.lines)[-3:])))
+        if self.stream.total and (self.stop.is_set() or self.stream.ended):
+            self.check_tof(text)
         if self.stop.is_set():
             return
         if failures or self.proc.returncode or self.rx.returncode or not self.stream.ended:
@@ -636,17 +692,11 @@ class Session:
             raise RuntimeError(cause or detail or (failures[0] if failures else "采集异常 · "+" ".join(list(self.lines)[-5:])))
         if self.stream.live:
             raise RuntimeError("持续预览意外结束")
-        mode=self.config["mode"]
-        command={11:"47",12:"48",5:"43",6:"44"}[mode]
-        if f"TOF_PRESET mode={mode} command=0x{command}" not in text:
-            raise RuntimeError("ToF 预设命令与 C++ 配置不一致")
         if ("RUN_RESTORED" not in text or (self.cfg.imu and "IMU RESTORED" not in text) or
             not re.search(rf"SUMMARY frames={self.cfg.frames} .* imu_errors=0 drops=0",text) or
-            not re.search(r"PROFILE_STATS .* invalid=0 .*signal_sum=[1-9]",text) or
+            not re.search(r"PROFILE_STATS .* invalid=0 .*signal_sum="+(r"[1-9]" if self.cfg.signal else r"0\b"),text) or
             len(self.stream.rows)!=self.cfg.frames):
             raise RuntimeError("计数、SUMMARY 或资源恢复校验失败")
-        if not re.search(rf"PROFILE spi hz={self.cfg.hz} preset={mode} .*sync={self.cfg.sync_mode} .*h265={int(self.cfg.h265)}",text):
-            raise RuntimeError("板端启动配置与请求不符")
         if self.cfg.h265:
             n=self.cfg.frames
             with (self.directory/"h265_audit.log").open("wb") as f:
@@ -660,6 +710,22 @@ class Session:
         if self.cfg.iq and not ("IQ_FALLBACK " in text or
                 ("IQ_VERIFIED " if self.cfg.iq==1 else "IQ_INSTALLED ") in text):
             raise RuntimeError("缺少 IQ 处理结果")
+
+    def check_tof(self,text):
+        cfg=self.cfg
+        mode=self.config["mode"]
+        command=f"{PRESETS[mode][2]:02x}"
+        if f"TOF_PRESET mode={mode} command=0x{command}" not in text:
+            raise RuntimeError("ToF 预设命令与 C++ 配置不一致")
+        flags=f"resolution={cfg.resolution} signal={'on' if cfg.signal else 'off'} step={self.stream.step} profile={self.config['profile']}"
+        if not re.search(rf"PROFILE spi hz={cfg.hz} preset={mode} .*sync={cfg.sync_mode} .*h265={int(cfg.h265)} {flags}\b",text):
+            raise RuntimeError("板端启动配置与请求不符")
+        expected={"verified":True, "result_format":9 if cfg.signal else 1,
+                  "dual_mode":{"dual":1,"long-range-dual":2}.get(cfg.accuracy,0),
+                  "period_ms":self.config["period_ms"]}
+        if not self.readback or any(self.readback.get(k)!=v for k,v in expected.items()):
+            raise RuntimeError("ToF 预设、双模式、光强或周期未通过板端读回核验")
+        self.log(f"ToF 读回通过 · ID {mode} · {cfg.resolution} · {cfg.accuracy} · 光强{'开' if cfg.signal else '关'}")
 
     def recover_link(self):
         # A USB disconnect may close adb shell before run.sh reports its traps.
@@ -762,7 +828,7 @@ class Session:
                     self.log(f"30 Hz 预览 · {rates['rate_windows']} 个 150 周期窗口，偏离 ±3% {rates['outside_3pct']} 个 · 不判同步")
                     if not stats["rate_ok"]:
                         status="FAIL"
-                if (not good or not stats["signal"] or not stats["valid"] or stats["breaks"] or stats["drops"] or
+                if (not good or bool(stats["signal"])!=self.cfg.signal or not stats["valid"] or stats["breaks"] or stats["drops"] or
                     self.cfg.imu and (not stats["samples"] or stats["imu_hz"]<1704)):
                     status="FAIL"
                 if self.cfg.phase and self.cfg.imu and self.cfg.frames>=4500:
@@ -779,7 +845,7 @@ class Session:
             if self.stream.video:
                 self.stream.video.clear()
             self.result=dict(status=status,serial=self.serial,settings=vars(self.cfg),
-                             config=getattr(self,"config",{}),error=self.error,**stats)
+                             config=getattr(self,"config",{}),readback=self.readback,error=self.error,**stats)
             (self.directory/"result.json").write_text(json.dumps(self.result,ensure_ascii=False,indent=2),encoding="utf8")
             self.log(f"{status} · {self.error or self.directory}")
         except Exception as exc:
