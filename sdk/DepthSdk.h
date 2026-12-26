@@ -6,6 +6,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include "DepthSdkVersion.h"
 
 #if UINTPTR_MAX != UINT64_MAX || \
@@ -803,6 +804,73 @@ CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_MaintainBoardFiles(
  */
 CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_GetFramePointCloud(
     const CxwlDepthFrame *depth, CxwlDepthFrame *cloud);
+
+/** @brief 复制深度图时选择的物理量。单位均为米，不改变原帧或相机档位。 */
+enum {
+    CXWL_DEPTH_RADIAL = 0, /**< 沿像素射线的原生距离 R。 */
+    CXWL_DEPTH_Z = 1 /**< 同帧 XYZ 中沿 ToF 光轴向前的 Z 分量。 */
+};
+
+/**
+ * @brief 在深度回调内复制径向距离或光轴深度，缺测为 0。
+ * @param[in] depth 原始深度帧指针。扩展回调传入 &packet->frame。
+ * @param[in] depth_type CXWL_DEPTH_RADIAL 或 CXWL_DEPTH_Z。
+ * @param[out] dst 调用方的可写缓冲区，每个像素为小端 float32，不与源缓冲区重叠。
+ * @param[in] dst_bytes 缓冲区容量，单位字节。
+ * @param[in] row_stride_bytes 目标相邻两行的字节间隔，紧凑排列时为宽度乘 4。
+ * @return 参数无效返回 INVALID_ARGUMENT，容量不足返回 BUFFER_TOO_SMALL。
+ *         读取 Z 时没有同帧 XYZ 返回 UNAVAILABLE，不会改用径向距离。
+ * @note 头文件内联函数，不增加动态库导出。原帧、质量图和元数据保持原义。
+ */
+static inline CxwlDepthResult CxwlDepth_CopyDepthImage(
+    const CxwlDepthFrame *depth, uint32_t depth_type, void *dst, uint64_t dst_bytes, uint32_t row_stride_bytes)
+{
+    const CxwlDepthImage *src;
+    CxwlDepthFrame cloud;
+    uint64_t row, height_minus_one;
+    uint32_t y;
+    if (!depth || depth->size < offsetof(CxwlDepthFrame, image) + sizeof(depth->image)
+        || depth->stream != CXWL_DEPTH_STREAM_DEPTH || depth->coordinate != CXWL_DEPTH_COORDINATE_SENSOR_RADIAL
+        || (depth_type != CXWL_DEPTH_RADIAL && depth_type != CXWL_DEPTH_Z) || !dst)
+        return CXWL_DEPTH_INVALID_ARGUMENT;
+    src = &depth->image;
+    row = (uint64_t)src->width * sizeof(float);
+    if (!src->data || !src->width || !src->height || src->pixel_format != CXWL_DEPTH_PIXEL_F32_LE
+        || src->row_stride_bytes < row || row_stride_bytes < row)
+        return CXWL_DEPTH_INVALID_ARGUMENT;
+    height_minus_one = src->height - 1u;
+    if (height_minus_one * src->row_stride_bytes + row > src->byte_count)
+        return CXWL_DEPTH_INVALID_ARGUMENT;
+    if (height_minus_one * row_stride_bytes + row > dst_bytes)
+        return CXWL_DEPTH_BUFFER_TOO_SMALL;
+    if (depth_type == CXWL_DEPTH_Z) {
+        CxwlDepthResult result;
+        const uint64_t xyz_row = (uint64_t)src->width * sizeof(CxwlDepthPoint);
+        memset(&cloud, 0, sizeof(cloud));
+        cloud.size = sizeof(cloud);
+        result = CxwlDepth_GetFramePointCloud(depth, &cloud);
+        if (result != CXWL_DEPTH_OK) return result;
+        if (!cloud.image.data || cloud.image.pixel_format != CXWL_DEPTH_PIXEL_XYZ_F32_LE
+            || cloud.image.width != src->width || cloud.image.height != src->height
+            || cloud.image.row_stride_bytes < xyz_row
+            || height_minus_one * cloud.image.row_stride_bytes + xyz_row > cloud.image.byte_count)
+            return CXWL_DEPTH_UNAVAILABLE;
+        src = &cloud.image;
+    }
+    for (y = 0; y < src->height; ++y) {
+        const unsigned char *in = (const unsigned char *)src->data + (uint64_t)y * src->row_stride_bytes;
+        unsigned char *out = (unsigned char *)dst + (uint64_t)y * row_stride_bytes;
+        if (depth_type == CXWL_DEPTH_RADIAL) {
+            memcpy(out, in, (size_t)row);
+        } else {
+            uint32_t x;
+            for (x = 0; x < src->width; ++x)
+                memcpy(out + x * sizeof(float), in + x * sizeof(CxwlDepthPoint) + offsetof(CxwlDepthPoint, z_m),
+                       sizeof(float));
+        }
+    }
+    return CXWL_DEPTH_OK;
+}
 
 /** @brief 将一帧板端 XYZ 点云保存为二进制 PLY。
  * @param[in] frame 实时深度回调帧、板端 XYZ 帧或调用方拥有的同帧 XYZ 副本。图像支持行填充。副本须保留原帧的 SDK 档位 mode，且图像尺寸须与档位匹配。

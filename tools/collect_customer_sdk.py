@@ -10,6 +10,7 @@ import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from customer_sdk import BANNED, HEADERS, ROOT, audit, digest, ensure, load, put
+import sdk_extensions
 
 FOLDERS = {'Base': 'SDK基础版', 'IMU': 'SDK IMU适配版'}
 LINUX = {'x86-64': 'linux-x64', 'ARM64': 'linux-arm64'}
@@ -90,6 +91,10 @@ def collect(args):
         files = meta['sha256']
         for name, sha in headers.items():
             ensure(files[name] == sha, f'Inconsistent header: {name}')
+        for src, name in sdk_extensions.files(edition):
+            ensure(files.get(name) == digest(src), f'Inconsistent binding: {name}')
+        wheel = 'Example/python/' + sdk_extensions.wheel_name(version)
+        ensure(files[wheel] == shared.setdefault('python_wheel', files[wheel]), 'Python wheels differ')
         sdk = {k:v for k,v in files.items() if k.startswith('SDK/') and not k.endswith('.exe')}
         ensure(sdk and shared.setdefault(platform, sdk) == sdk, 'Core SDK differs between editions')
         docs = {k:v for k,v in files.items() if k.startswith('Doc/')}

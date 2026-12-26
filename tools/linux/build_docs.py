@@ -26,7 +26,7 @@ def build(args):
     product = json.loads((ROOT / "sdk/product.json").read_text(encoding="utf-8"))
     architecture = {"x64": ("Linux x86-64", "__x86_64__"), "arm64": ("Linux ARM64", "__aarch64__")}
     platform, macro = architecture[args.arch]
-    edition = "USB 直连 · 1.0.0-preview.3-usb-direct"
+    edition = "USB 直连"
     with tempfile.TemporaryDirectory() as folder:
         source = Path(folder)
         headers = source / "sdk"
@@ -40,7 +40,7 @@ def build(args):
         section["构建客户应用与样例"] = section["构建客户应用与样例"].replace(
             "[内外参与投影步骤](sdk/registration.md)", "@ref sdk_registration")
         supplements = {
-            "index": "# Linux 深度相机 SDK\n\n使用 C ABI v3 连接预装设备服务的 RV1103 相机。\n\n@ref sdk_usb\n\n@ref sdk_build\n\n@ref sdk_lifecycle\n\n@ref sdk_device_profiles\n\n@ref sdk_registration\n\n@ref sdk_motion\n",
+            "index": "# Linux 深度相机 SDK\n\n使用 C ABI v3 连接预装设备服务的 RV1103 相机。\n\n@ref sdk_usb\n\n@ref sdk_build\n\n@ref sdk_lifecycle\n\n@ref sdk_device_profiles\n\n@ref sdk_registration\n\n@ref sdk_motion\n\n@ref sdk_data\n\n@ref sdk_integrations\n",
             "usb": "@page sdk_usb USB 登记、网络与凭据\n\n" + section["接入相机"],
             "build": "@page sdk_build Linux 构建和部署\n\n" + section["构建客户应用与样例"] + "\n\n" + section["校验交付"],
             "examples": "@page sdk_examples C/C++ 示例\n\n" + section["构建客户应用与样例"],
@@ -67,7 +67,8 @@ def build(args):
         xml = output / "xml/_depth_sdk_8h.xml"
         header = (headers / "DepthSdk.h").read_bytes()
         exports = set(re.findall(rb"CXWL_DEPTH_API\s+\w+\s+CXWL_DEPTH_CALL\s+(CxwlDepth_\w+)", header))
-        documented = {node.text.encode() for node in ET.parse(xml).findall('.//memberdef[@kind="function"]/name')}
+        documented = {node.findtext('name').encode() for node in ET.parse(xml).findall('.//memberdef[@kind="function"]')
+                      if node.get("static") != "yes"}
         if exports != documented:
             raise ValueError("Doxygen function list differs from the ABI header")
         markdown = output / "API_REFERENCE.md"

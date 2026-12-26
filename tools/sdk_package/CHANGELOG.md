@@ -1,5 +1,12 @@
 # CXWL 深度相机 SDK 版本记录
 
+## 3.3.0
+
+- 保留 ABI v3、59 个 C 导出和原有深度回调。C 和 C++ 可在同一帧分别复制径向距离 R 和光轴深度 Z。
+- Windows Viewer 增加深度取值选择。预览、悬停和保存采用当前选择，点云录制仍使用板端 XYZ。
+- Windows x64、Linux x86-64 和 Linux ARM64 的两版均提供 Python 源码与 wheel、OpenCV 和 Open3D 示例、ROS 2 节点及 C# 工程。
+- ROS 2 可单独发布 Z、单独发布 R 或同时发布两者。IMU 适配版增加六轴采集示例和节点配置。
+
 ## 3.2.0
 
 - Windows x64、Linux x86-64 和 Linux ARM64 共用一个版本。每个平台提供基础版和 IMU 适配版，两版共用核心库和公开头文件。

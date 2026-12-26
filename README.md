@@ -1,8 +1,10 @@
 # CXWL 深度相机 SDK
 
-**主线版本 3.2.0 · C ABI v3 · C++17**　支持 Windows x64、Linux x86-64 和 Linux ARM64，适用于 RV1103 + RGB + 单 ToF 相机。相机支持 IMU 时，可在同一会话中获取六轴数据。
+**SDK 3.3.0 · C ABI v3 · C++17**　支持 Windows x64、Linux x86-64 和 Linux ARM64，适用于 RV1103 + RGB + 单 ToF 相机。相机支持 IMU 时，可在同一会话中获取六轴数据。
 
 [Windows 接入](docs/DEPTH_SDK_WINDOWS.md) · [Linux 接入](docs/DEPTH_SDK_LINUX.md) · [公开 C 接口](sdk/DepthSdk.h) · [C++ 封装](sdk/DepthSdk.hpp) · [C/C++ 示例](sdk/examples) · [版本记录](tools/sdk_package/CHANGELOG.md)
+
+[径向距离 R 与光轴深度 Z](docs/sdk/data.md) · [Python、ROS 2 和 C# 接入](docs/sdk/integrations.md) · [Python 源码](sdk/bindings/python) · [ROS 2 节点](sdk/bindings/ros2/cxwl_depth_camera) · [C# 工程](sdk/bindings/csharp)
 
 ## 选择 SDK
 
@@ -32,7 +34,7 @@
 
 ## 从 3.1.2 迁移与后续维护
 
-- 3.2.0 保留 ABI v3 和原有 46 个 C 函数，共提供 59 个。原双流调用顺序和停采回执语义保持不变。使用新接口时，一并更新头文件、链接库和运行依赖。采集异常后先确认旧会话已释放，再由所有者线程调用 `CxwlDepth_Reconnect`。[会话与回调](docs/sdk/lifecycle.md)
+- 3.3.0 沿用 ABI v3 和 3.2.0 的 59 个 C 导出。原双流调用顺序、径向深度与停采回执语义保持不变。按帧选择 R 或 Z 使用头文件内联函数，无需改动已有调用。使用随附封装时部署配套的运行库。采集异常后先确认旧会话已释放，再由所有者线程调用 `CxwlDepth_Reconnect`。[会话与回调](docs/sdk/lifecycle.md)
 - 后续功能从 `main` 开发，以 [sdk/product.json](sdk/product.json) 为版本依据。按主机平台构建，用应用入口和示例区分版本。安装角度、外参和 IMU 选流各自独立。新增机型先补齐[能力解析和平台适配](docs/ARCHITECTURE.md#产品配置与扩展)及[配置回归](docs/TESTING.md#统一-sdk-配置回归)。
 - 当前仅支持 RV1103 单 ToF。RV1126 与 RV1103B 双 ToF 仅预留接口。按整机号连接的 CX3 需要对应的信任根和配套设备，详见[项目结构](docs/ARCHITECTURE.md)。
 - 合入 `main` 后单独按[构建与分发流程](docs/SOURCE_DISTRIBUTION.md)准备客户包。固件、登记档案、内部工具和实机记录留在本地。[贡献与发布规则](CONTRIBUTING.md)

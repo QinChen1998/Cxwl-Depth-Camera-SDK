@@ -63,7 +63,7 @@ signals:
     void deviceChanged();
     void cameraFrameReady(const QImage &image);
     void streamCleared();
-    void depthFrameReady(const QByteArray &depth, const QJsonObject &metadata);
+    void depthFrameReady(const QByteArray &depth, const QJsonObject &metadata, const QByteArray &xyz = {});
     void pointCloudFrameReady(const QByteArray &xyz, const QJsonObject &metadata);
     void depthStreamCleared(const QString &reason);
     void recoveryDisplayExpired();

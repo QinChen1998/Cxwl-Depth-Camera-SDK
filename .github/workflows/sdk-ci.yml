@@ -41,6 +41,18 @@ jobs:
         with:
           path: ${{ runner.temp }}/cxwl-windows-archives
           key: ${{ steps.windows-cache.outputs.cache-primary-key }}
+      - name: 核对接入工程版本与 .NET 8 客户端
+        shell: pwsh
+        run: |
+          ./tools/generate_sdk_version.ps1 -Check
+          python -B tests/test_sdk_extensions.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dest = "$env:RUNNER_TEMP/cxwl-managed"
+          dotnet build sdk/bindings/csharp/Capture/Capture.csproj -c Release --artifacts-path $dest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build tests/managed/ManagedChecks.csproj -c Release --artifacts-path $dest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet "$dest/bin/ManagedChecks/release/ManagedChecks.dll"
       - name: 构建解决方案并运行 ABI 与桌面回归
         shell: pwsh
         run: |
@@ -112,11 +124,14 @@ jobs:
             nasm ninja-build patchelf pkg-config python3-venv zlib1g-dev
           uname -m
           cmake --version
-      - name: 安装 JSON Schema Draft 2020-12 验证器
+      - name: 安装 JSON 验证器并检查 Python 封装和交付清单
         shell: bash
         run: |
           /usr/bin/python3 -m venv "$RUNNER_TEMP/cxwl-ci-venv"
-          "$RUNNER_TEMP/cxwl-ci-venv/bin/python" -m pip install --disable-pip-version-check --only-binary=:all: jsonschema==4.26.0
+          python="$RUNNER_TEMP/cxwl-ci-venv/bin/python"
+          "$python" -m pip install --disable-pip-version-check --only-binary=:all: jsonschema==4.26.0 numpy==1.26.4
+          "$python" -B tests/test_sdk_extensions.py
+          "$python" -B tests/test_sdk_python.py
       - name: 恢复当前架构的 Qt 和 FFmpeg
         id: linux-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -128,6 +128,22 @@ inline CxwlDepthFrame frame_point_cloud(const CxwlDepthFrame &depth) {
     check(CxwlDepth_GetFramePointCloud(&depth, &view));
     return view;
 }
+enum class DepthType : uint32_t { Radial = CXWL_DEPTH_RADIAL, Z = CXWL_DEPTH_Z };
+
+// Copy in the callback. The result is row-major, in metres, independent of the borrowed frame.
+inline std::vector<float> depth_image(const CxwlDepthFrame &frame, DepthType type = DepthType::Radial) {
+    if (frame.size < offsetof(CxwlDepthFrame, image) + sizeof(frame.image))
+        throw std::invalid_argument("Incomplete depth frame");
+    const auto &image = frame.image;
+    const uint64_t row = uint64_t(image.width) * sizeof(float);
+    if (!image.data || !image.width || !image.height
+        || image.row_stride_bytes < row || uint64_t(image.height - 1) * image.row_stride_bytes + row > image.byte_count)
+        throw std::invalid_argument("Invalid depth image layout");
+    std::vector<float> result(size_t(image.width) * image.height);
+    check(CxwlDepth_CopyDepthImage(&frame, static_cast<uint32_t>(type), result.data(),
+                                  result.size() * sizeof(float), uint32_t(row)));
+    return result;
+}
 inline void save_point_cloud_ply(const CxwlDepthFrame &frame, const std::string &path_utf8) {
     check(CxwlDepth_SavePointCloudPly(&frame, path_utf8.c_str()));
 }

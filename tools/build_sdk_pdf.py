@@ -50,9 +50,15 @@ def build(markdown, output, font, bold_font, platform="Windows x64", handout=Fal
     width, height = A4
     usable = width - 88
     base = dict(fontName='Body', fontSize=8.5, leading=13.5, wordWrap='CJK', spaceAfter=6)
-    body = ParagraphStyle('BodyText', **base)
+    body = ParagraphStyle('BodyText', allowWidows=False, allowOrphans=False, **base)
     code = ParagraphStyle('Code', fontName='Body', fontSize=7.1, leading=10, wordWrap='CJK',
-                          backColor=colors.HexColor('#f3f6f9'), borderPadding=3, spaceAfter=0)
+                          backColor=colors.HexColor('#f3f6f9'), borderPadding=(0,3,0,3), spaceAfter=0)
+    # Adjacent rows must leave underscores visible. Use fixed-width Latin glyphs for source.
+    mono = 'Courier'
+    if (font.parent / 'consola.ttf').is_file():
+        pdfmetrics.registerFont(TTFont('CodeMono', str(font.parent / 'consola.ttf')))
+        mono = 'CodeMono'
+    ascii_code = ParagraphStyle('Source', parent=code, fontName=mono, fontSize=7.6, leading=10.5)
     cell = ParagraphStyle('Cell', fontName='Body', fontSize=7.2, leading=10.5, wordWrap='CJK')
     h1 = ParagraphStyle('H1', fontName='BodyBold', fontSize=16, leading=23, spaceBefore=16,
                         spaceAfter=10, textColor=colors.HexColor('#124466'), keepWithNext=True, wordWrap='CJK')
@@ -90,7 +96,7 @@ def build(markdown, output, font, bold_font, platform="Windows x64", handout=Fal
             canvas.saveState()
             canvas.setFont('Body', 8)
             canvas.setFillColor(colors.HexColor('#526879'))
-            canvas.drawString(44, height-28, 'CXWL 深度相机 | C/C++ SDK 开发手册')
+            canvas.drawString(44, height-28, 'CXWL 深度相机 | SDK 开发手册')
             canvas.setStrokeColor(colors.HexColor('#d8e2eb'))
             canvas.line(44, 32, width-44, 32)
             canvas.drawString(44, 20, f'SDK {product["sdk_version"]} / ABI v{product["abi_version"]} | {edition or product["release_date"]}')
@@ -98,12 +104,12 @@ def build(markdown, output, font, bold_font, platform="Windows x64", handout=Fal
             canvas.restoreState()
         doc.addPageTemplates(PageTemplate('Manual', [Frame(44, 42, usable, height-92, leftPadding=0,
                             rightPadding=0, topPadding=0, bottomPadding=0)], onPage=decorate))
-        story = [Spacer(1, 100), Paragraph('CXWL 深度相机<br/>C/C++ SDK 开发手册', title), Spacer(1, 30),
+        story = [Spacer(1, 100), Paragraph('CXWL 深度相机<br/>SDK 开发手册', title), Spacer(1, 30),
                  Paragraph(f'SDK {product["sdk_version"]} / ABI v{product["abi_version"]}'
                            + (f'<br/>{edition}' if edition else ''),
                            ParagraphStyle('CoverVersion', parent=body, alignment=TA_CENTER, fontSize=14)),
                  Spacer(1, 40),
-                 Paragraph(f'适用平台为 {platform}。包含接入流程、{function_count} 个接口、结构体、数据契约、部署、示例与排障。', body),
+                 Paragraph(f'适用平台为 {platform}。包含 C/C++、Python、ROS 2 和 C# 接入方法、{function_count} 个 C 接口、结构体、数据契约、部署与排障。', body),
                  Paragraph('本手册依据公开头文件编写。请先选择相机和采集档位，再按设备能力配置所需的数据流。', body),
                  PageBreak(), Paragraph('目录', title)]
         toc = TableOfContents()
@@ -128,7 +134,7 @@ def build(markdown, output, font, bold_font, platform="Windows x64", handout=Fal
             block = []
             while i < len(lines) and not lines[i].startswith(fence):
                 value = html.escape(lines[i]).replace(' ', '&#160;') or '&#160;'
-                block.append(Paragraph(value, code)); i += 1
+                block.append(Paragraph(value, ascii_code if lines[i].isascii() else code)); i += 1
             if 1 < len(block) <= 18:
                 story.append(KeepTogether(block))
             else:
@@ -157,6 +163,8 @@ def build(markdown, output, font, bold_font, platform="Windows x64", handout=Fal
             count = len(rows[0])
             fractions = {2:[.32,.68],3:[.27,.23,.5],4:[.2,.18,.18,.44],5:[.15,.2,.22,.28,.15]}
             sizes = fractions.get(count, [1/count]*count)
+            if [part.getPlainText() for part in rows[0]] == ['接入方式', '目录', '运行条件']:
+                sizes = [.15, .34, .51]
             table = LongTable(rows, colWidths=[usable*s for s in sizes], repeatRows=1, hAlign='LEFT')
             table.setStyle(TableStyle([
                 ('BACKGROUND',(0,0),(-1,0),colors.HexColor('#e2ecf3')),

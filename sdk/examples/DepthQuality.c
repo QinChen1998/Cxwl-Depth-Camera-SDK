@@ -6,7 +6,7 @@
 typedef struct Sample {
     float *metres;
     unsigned char *snr, *valid;
-    uint32_t width, height;
+    uint32_t width, height, depth_type;
     uint64_t sequence;
     int received, malformed;
 } Sample;
@@ -23,8 +23,11 @@ static void CXWL_DEPTH_CALL receive(void *user, const CxwlDepthFrameEx *packet)
         || depth->width != sample->width || depth->height != sample->height) {
         sample->malformed = 1; return;
     }
+    if (CxwlDepth_CopyDepthImage(&packet->frame, sample->depth_type, sample->metres,
+                                 (uint64_t)depth->width * depth->height * 4, depth->width * 4) != CXWL_DEPTH_OK) {
+        sample->malformed = 1; return;
+    }
     for (uint32_t row = 0; row < depth->height; ++row) {
-        memcpy(sample->metres + row * depth->width, (const char *)depth->data + row * depth->row_stride_bytes, depth->width * 4);
         memcpy(sample->snr + row * depth->width, (const char *)packet->snr.data + row * packet->snr.row_stride_bytes, depth->width);
         memcpy(sample->valid + row * depth->width, (const char *)packet->valid_mask.data + row * packet->valid_mask.row_stride_bytes, depth->width);
     }
@@ -33,13 +36,22 @@ static void CXWL_DEPTH_CALL receive(void *user, const CxwlDepthFrameEx *packet)
 int main(int argc, char **argv)
 {
     const char *sn = NULL;
-    if (argc == 3 && !strcmp(argv[1], "--sn") && *argv[2]) sn = argv[2];
-    else if (argc != 1) { fputs("CxwlDepthQuality [--sn SN]\n", stderr); return 2; }
+    uint32_t type = CXWL_DEPTH_RADIAL;
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--sn") && i+1 < argc && *argv[i+1] && !sn) sn = argv[++i];
+        else if (!strcmp(argv[i], "--depth-type") && i+1 < argc) {
+            const char *name = argv[++i];
+            if (!strcmp(name, "z")) type = CXWL_DEPTH_Z;
+            else if (!strcmp(name, "radial")) type = CXWL_DEPTH_RADIAL;
+            else { fputs("Expected radial or z\n", stderr); return 2; }
+        } else { fputs("CxwlDepthQuality [--sn SN] [--depth-type radial|z]\n", stderr); return 2; }
+    }
     sample_console();
     CxwlDepthDeviceManager *manager = NULL;
     CxwlDepthSession *session = NULL;
     CxwlDepthCapabilities caps = {0}; caps.size = sizeof(caps);
     Sample sample = {0};
+    sample.depth_type = type;
     int success = 0;
     if (!sample_logging()) return 1;
     CxwlDepthResult r = CxwlDepth_GetCapabilities(&caps);
@@ -69,6 +81,7 @@ int main(int argc, char **argv)
         }
         printf("帧 / Frame %llu: %zu/%zu 可用点 / usable points\n",
             (unsigned long long)sample.sequence, usable, count);
+        printf("Depth type: %s\n", type == CXWL_DEPTH_Z ? "z" : "radial");
         if (usable)
             printf("(%zu, %zu) %.4f m, SNR %u, valid %u\n", first % sample.width, first / sample.width,
                 sample.metres[first], (unsigned)sample.snr[first], (unsigned)sample.valid[first]);

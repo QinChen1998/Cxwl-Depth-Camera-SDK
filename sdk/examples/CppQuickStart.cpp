@@ -6,12 +6,18 @@
 #include "SampleJson.h"
 #include <iostream>
 #include <memory>
-struct Capture { std::unique_ptr<cxwl::DepthFrame> frame; std::unique_ptr<cxwl::Image> cloud; std::exception_ptr error; };
+struct Capture {
+    std::unique_ptr<cxwl::DepthFrame> frame;
+    std::unique_ptr<cxwl::Image> cloud;
+    std::vector<float> z;
+    std::exception_ptr error;
+};
 static void CXWL_DEPTH_CALL receive(void *user,const CxwlDepthFrame *frame) {
     auto &capture=*static_cast<Capture *>(user);
     if(frame->stream!=CXWL_DEPTH_STREAM_DEPTH || capture.frame || capture.error) return;
     try {
         const auto cloud = cxwl::frame_point_cloud(*frame);
+        capture.z = cxwl::depth_image(*frame, cxwl::DepthType::Z);
         capture.cloud = std::make_unique<cxwl::Image>(cloud.image);
         capture.frame = std::make_unique<cxwl::DepthFrame>(*frame);
     }
@@ -59,6 +65,8 @@ int main(int argc,char **argv) {
         if(!capture.frame) throw std::runtime_error("等待深度帧超时 / No depth frame before timeout");
         const auto image=capture.frame->image.view();
         const auto xyz=capture.cloud->view();
+        for (const float z : capture.z)
+            if (z > 0) { std::cout << "ToF Z: " << z << " m\n"; break; }
         std::cout<<"深度副本 / Owned depth "<<image.width<<"x"<<image.height<<", "<<xyz.width * xyz.height<<" points\n";
         return 0;
     } catch(const std::exception &error) { std::cerr<<error.what()<<"\n"; }

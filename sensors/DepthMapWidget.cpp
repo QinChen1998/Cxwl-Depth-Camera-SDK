@@ -31,6 +31,7 @@
 #include <QtWidgets/QVBoxLayout>
 
 #include <cmath>
+#include <cstring>
 
 namespace
 {
@@ -158,6 +159,17 @@ DepthMapWidget::DepthMapWidget(QWidget *parent)
     m_fpsLabel->setMinimumWidth(75);
     saveControls->addWidget(m_fpsLabel);
     saveControls->addWidget(m_saveButton);
+    m_depthType = new QComboBox(this);
+    m_depthType->setObjectName("rvDepthType");
+    m_depthType->addItem(QString(), CXWL_DEPTH_RADIAL);
+    m_depthType->addItem(QString(), CXWL_DEPTH_Z);
+    m_depthType->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    connect(m_depthType, &QComboBox::currentIndexChanged, this, [this] {
+        // Do not leave pixels from a previous quantity under a new label.
+        m_rvCanvas->clear();
+        displayDepth();
+    });
+    saveControls->addWidget(m_depthType);
     m_colorMode = new QComboBox(statusRow);
     m_colorMode->setObjectName("rvDepthColorMode");
     m_colorMode->addItems({QString(), QString()});
@@ -297,6 +309,10 @@ void DepthMapWidget::initializeLabels()
     m_colorMaximumLabel->setText(tr("Maximum (m)"));
     m_applyColorRange->setText(tr("Apply"));
     m_saveButton->setText(tr("Save depth map"));
+    m_depthType->setItemText(0, tr("Radial distance R"));
+    m_depthType->setItemText(1, tr("Optical depth Z"));
+    m_depthType->setAccessibleName(tr("Depth quantity"));
+    m_depthType->setToolTip(tr("Choose the value to display and save. Point cloud recording is unchanged."));
     m_rvModelCaption->setText(tr("Imaging scheme:"));
     m_rvStart->setText(tr("Start"));
     m_rvStop->setText(tr("Stop"));
@@ -332,6 +348,7 @@ void DepthMapWidget::beginImagingSwitchUi(const QString &scheme,int estimatedMs)
     m_progressDetail->show();
     m_progressBar->setAccessibleDescription(QString());
     m_snapshot = {};
+    m_zMetres.clear();
     m_rvCanvas->clear(tr("Switching imaging scheme..."));
     m_progressOverlay->setGeometry(m_viewport->rect());m_progressOverlay->show();m_progressOverlay->raise();
     m_progressUiTimer->start();advanceImagingSwitchUi();syncSessionControls();
@@ -492,9 +509,11 @@ void DepthMapWidget::syncDisplayColors()
     if(m_colorMaximumLabel)m_colorMaximumLabel->setText(tr("Maximum (m)"));
     // Expired pixels cannot be recolored after their metric samples are revoked.
 }
-void DepthMapWidget::acceptRvDepth(const QByteArray& depth,const QJsonObject& m)
+void DepthMapWidget::acceptRvDepth(const QByteArray& depth, const QJsonObject& m, const QByteArray &xyz)
 {
-    if(!m_rvCanvas->setDepth(depth,m)){clearRvDepth(tr("Invalid depth packet"));return;}
+    if (m["depth_unit"] != "sensor_radial_m_float32" || depth.isEmpty()) {
+        clearRvDepth(tr("Invalid depth packet")); return;
+    }
     if (ImagePresentation::updateTofAngle(m, QStringLiteral("depth/nativeTofRotationDegrees"),
                                           m_tofDisplayKey, m_nativeTofRotation)) {
         const auto mount = m.value("tof_mount_degrees").toInt(CXWL_TOF_MOUNT_UNKNOWN);
@@ -502,11 +521,29 @@ void DepthMapWidget::acceptRvDepth(const QByteArray& depth,const QJsonObject& m)
         syncNativeTofRotation();
     }
     m_snapshot = {depth, {}, m, QDateTime::currentDateTimeUtc()};
+    m_zMetres.clear();
+    if (depth.size() % sizeof(float) == 0 && xyz.size() == 3 * depth.size()) {
+        m_zMetres.resize(depth.size());
+        for (qsizetype i = 0; i < depth.size(); i += sizeof(float))
+            std::memcpy(m_zMetres.data() + i, xyz.constData() + i * 3 + offsetof(CxwlDepthPoint, z_m), sizeof(float));
+    }
+    displayDepth();
+}
+void DepthMapWidget::displayDepth()
+{
+    if (m_snapshot.metresFloat32LE.isEmpty()) { updateRvPresentation(); return; }
+    const bool axial = m_depthType->currentData().toUInt() == CXWL_DEPTH_Z;
+    if (axial && m_zMetres.isEmpty()) {
+        m_rvCanvas->clear(tr("No XYZ for this frame"));
+    } else if (!m_rvCanvas->setDepth(axial ? m_zMetres : m_snapshot.metresFloat32LE, m_snapshot.metadata, axial)) {
+        clearRvDepth(tr("Invalid depth packet")); return;
+    }
     updateRvPresentation();
 }
 void DepthMapWidget::clearRvDepth(const QString& reason)
 {
     m_snapshot={};
+    m_zMetres.clear();
     const bool holding=m_session&&m_session->retainingRecoveryDisplay();
     if(holding)m_rvCanvas->holdFrame();else m_rvCanvas->clear(reason);
     m_fpsLabel->setText(QStringLiteral("FPS: 0.0"));
@@ -517,13 +554,21 @@ void DepthMapWidget::updateRvPresentation()
 {
     if (!m_saveButton) return;
     m_saveButton->setEnabled(m_progressOverlay->isHidden()
-        && !(m_session && m_session->retainingRecoveryDisplay()) && !m_snapshot.metresFloat32LE.isEmpty());
+        && !(m_session && m_session->retainingRecoveryDisplay()) && !m_snapshot.metresFloat32LE.isEmpty()
+        && (m_depthType->currentData().toUInt() != CXWL_DEPTH_Z || !m_zMetres.isEmpty()));
 }
 
 DepthSnapshot DepthMapWidget::snapshot() const
 {
     if (m_snapshot.metresFloat32LE.isEmpty()) return {};
     auto result = m_snapshot;
+    if (m_depthType->currentData().toUInt() == CXWL_DEPTH_Z) {
+        if (m_zMetres.isEmpty()) return {};
+        result.metresFloat32LE = m_zMetres;
+        result.metadata["depth_unit"] = "sensor_z_m_float32";
+        result.metadata["depth_location"] = "board_xyz_z";
+        result.metadata["dtof_coordinate"] = "sensor_z_native";
+    }
     result.depthImage = m_rvCanvas->snapshotImage();
     const bool dynamic = m_rvCanvas->dynamicColoring();
     using Histogram = PointCloudColorScale::DynamicHistogram;

@@ -13,6 +13,39 @@
 
 SDK 通过帧回调分别提供深度和视频数据，帧类型由 stream 字段标识。以帧中的 `image.width`、`image.height` 和 `image.row_stride_bytes` 读取像素。GetCapabilities 返回本 SDK 支持的六档模式。GetCapabilities 的 synchronized_rgb_depth 为 0。停止、换设备、换档和恢复会使此前的帧失效。收到清除事件或 `session_epoch` 变化时丢弃旧缓存。`capture_generation_utf8` 是不透明 UTF-8 标识，复制后按字节判等。同一代次内按 `stream` 分开比较 `sequence`，视频和深度各自编号。
 
+## 径向距离 R 与光轴深度 Z
+
+同一个测距点可以读出两个值。R 是从 ToF 光心到该点的直线距离，Z 是该点在 ToF 光轴方向的分量，单位均为米。靠近光轴时两者接近，越靠画面边缘，同一测距点的 R 与 Z 相差越大。例如板端 XYZ 为 (0.30, 0, 0.40) 米时，R 为 0.50 米，Z 为 0.40 米。
+
+| 需要的数据 | 选择 | 取值 |
+|---|---|---|
+| 沿当前像素射线测距 | `CXWL_DEPTH_RADIAL` | 原深度图的 R，等于同帧点的三维长度 |
+| 计算相对 ToF 光心的前向深度 | `CXWL_DEPTH_Z` | 同帧板端 XYZ 的第三分量 |
+
+SDK 3.3.0 在头文件中提供 `CxwlDepth_CopyDepthImage`。在深度回调内传入原始帧指针，两种取值可以分别复制到不同缓冲区。扩展回调传入 `&packet->frame`。下例使用当前最大网格的容量，实际行数和列数仍取自帧头。
+
+```c
+static void CXWL_DEPTH_CALL receive(void *user, const CxwlDepthFrame *frame)
+{
+    float r[CXWL_DEPTH_WIDTH * CXWL_DEPTH_HEIGHT];
+    float z[CXWL_DEPTH_WIDTH * CXWL_DEPTH_HEIGHT];
+    if (frame->stream != CXWL_DEPTH_STREAM_DEPTH) return;
+    uint32_t stride = frame->image.width * sizeof(float);
+    if (CxwlDepth_CopyDepthImage(frame, CXWL_DEPTH_RADIAL, r, sizeof(r), stride)
+        != CXWL_DEPTH_OK) return;
+    if (CxwlDepth_CopyDepthImage(frame, CXWL_DEPTH_Z, z, sizeof(z), stride)
+        != CXWL_DEPTH_OK) return;
+    /* r[y * frame->image.width + x] 与 z[y * frame->image.width + x] 对应同一像素。 */
+    (void)user;
+}
+```
+
+C++17 在回调内调用 `cxwl::depth_image(*frame)` 取得 R，调用 `cxwl::depth_image(*frame, cxwl::DepthType::Z)` 取得 Z。两次调用分别返回按行紧凑排列的 `std::vector<float>`。C++ 异常需在回调内处理。C 的 `dst_bytes` 为整个缓冲区的字节容量，`row_stride_bytes` 至少为宽度乘 4。输出区域与源图像不可重叠。
+
+R 和 Z 均保留原行列，缺测为 0。没有同帧点云时，读取 Z 返回 `CXWL_DEPTH_UNAVAILABLE`，R 仍可单独读取。对同一帧切换取值无需停采。既有 `CxwlDepthFrame.image`、`coordinate`、原始元数据、PLY 点云与六个采集档位保持原义。Z 的坐标系为 ToF，投影到彩色图还需要相应的标定参数。
+
+在 `Example/bin` 中运行 `CxwlDepthQuality --depth-type z` 读取 Z。省略参数或指定 `--depth-type radial` 读取 R。Windows Viewer 的深度图可在「径向距离 R」和「光轴深度 Z」之间切换。图像、悬停读数和保存的深度文件使用当前选择。R 文件沿用 `depth_` 前缀，Z 文件使用 `depth_z_` 前缀，元数据中 `depth_unit` 为 `sensor_z_m_float32`。点云录制仍保存板端 XYZ。
+
 ## 如何判断测距点可用
 
 `STREAMING` 和 `depth_available` 表示已收到对应的数据帧。即使整帧距离都是 0，深度帧也可能正常到达。板端的 `valid_mask` 为 1 时，距离仍可能是缺测值 0，对应的 XYZ 为 (0, 0, 0)。

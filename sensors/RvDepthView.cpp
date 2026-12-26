@@ -104,7 +104,7 @@ void RvDepthView::setDynamicColoring(bool enabled)
     recolor();
 }
 
-bool RvDepthView::setDepth(const QByteArray &bytes, const QJsonObject &metadata)
+bool RvDepthView::setDepth(const QByteArray &bytes, const QJsonObject &metadata, bool axial)
 {
     const int width = metadata["width"].toInt();
     const int height = metadata["height"].toInt();
@@ -120,6 +120,7 @@ bool RvDepthView::setDepth(const QByteArray &bytes, const QJsonObject &metadata)
         (*values)[i] = metres;
     }
     depth = std::move(values);
+    showZ = axial;
     depthSize = QSize(width, height);
     held = false;
     setProperty("frameId", metadata["frame_id"].toDouble());
@@ -182,7 +183,8 @@ void RvDepthView::refreshHover()
     const int y = std::clamp(int(point.y()), 0, image.height() - 1);
     const float metres = depthAt(x, y);
     hoverTip.showText(held ? tr("Last displayed frame; depth reading expired") : metres > 0
-        ? tr("(%1, %2) dToF radial: %3 m").arg(x).arg(y).arg(metres, 0, 'f', 4) : tr("Invalid depth"));
+        ? (showZ ? tr("(%1, %2) ToF Z: %3 m") : tr("(%1, %2) dToF radial: %3 m"))
+          .arg(x).arg(y).arg(metres, 0, 'f', 4) : tr("Invalid depth"));
 }
 
 QImage RvDepthView::presentationImage() const

@@ -1,8 +1,14 @@
-# Linux 深度相机 SDK 3.2.0
+# Linux 深度相机 SDK 3.3.0
 
-3.2.0 支持 RV1103 的 0°、90° 和可选 IMU 装配。按[设备能力与 ToF 安装角度](sdk/device_profiles.md)选机配置。[六轴 IMU](sdk/motion.md) 默认关闭，原有双流应用可继续使用。
+3.3.0 支持 RV1103 的 0°、90° 和可选 IMU 装配。按[设备能力与 ToF 安装角度](sdk/device_profiles.md)选机配置。[六轴 IMU](sdk/motion.md) 默认关闭，原有双流应用可继续使用。
 
 适用于 Ubuntu 22.04 x86-64 和小端 ARM64，公开 C ABI v3 和 C++17 封装。应用从 ABI v1 或 v2 迁移时，按 `SDK/include/DepthSdk.h` 重新编译。RV1103 相机需要兼容的预装 USB 服务。三流还需与设备匹配的 IMU 固件和有效的档位能力。本机须有 RNDIS 驱动，主机请求签名使用系统 OpenSSL 3（Ubuntu 的 `libssl3`）。
+
+## 选择深度和接入方式
+
+深度回调保持径向距离 R，光轴深度 Z 取自同帧板端 XYZ。六档均可选取。[图像、测量质量与坐标](sdk/data.md)
+
+两种架构均提供 `Example/python`、`Example/ros2` 和 `Example/csharp`。Python 源码和 wheel 使用 NumPy，ROS 2 节点直接链接原生 SDK，C# 使用 .NET 8。主机需安装对应架构的运行时，SDK 运行目录为 `SDK/lib`。[Python、ROS 2 和 C# 接入步骤](sdk/integrations.md)
 
 ## 接入相机
 

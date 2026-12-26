@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cxwl-depth"
+version = "3.3.0"
+description = "CXWL RGBD depth camera bindings for the native SDK"
+license = {text = "MIT"}
+requires-python = ">=3.9"
+dependencies = ["numpy>=1.21"]
+
+[tool.setuptools]
+packages = ["cxwl_depth"]
+
+[tool.setuptools.package-data]
+cxwl_depth = ["py.typed"]

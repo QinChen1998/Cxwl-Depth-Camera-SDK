@@ -1,18 +1,18 @@
-# RGBD 深度相机 SDK v3.2.0 · USB 直连 {#sdk_home}
+# RGBD 深度相机 SDK v3.3.0 · USB 直连 {#sdk_home}
 
-Windows x64 C/C++ SDK，版本 3.2.0。应用通过同一会话获取 8×8、16×16 或 48×32 径向米制深度和 2304×1296 RGB8 视频。三种分辨率均提供普通和高精度档。
+SDK 3.3.0 支持 Windows x64、Linux x86-64 和 Linux ARM64。应用通过同一会话获取 8×8、16×16 或 48×32 米制深度和 2304×1296 RGB8 视频。三种分辨率均提供普通和高精度档。深度回调保持径向距离 R，可另取同帧光轴深度 Z。
 
 本构建适用于预装配套 USB 服务并配备本机 F6 标定的 RV1103 相机。开启 IMU 需要设备服务和相应档位支持。通过 USB 访问 `172.32.0.93:8943`。
 
-C/C++ 使用同一个 DLL，调用方无需 Qt 开发环境。Qt Viewer 示例使用 Qt Widgets 绘制。
+C/C++ 链接对应平台的动态库，调用方无需 Qt 开发环境。Windows Viewer 示例使用 Qt Widgets 绘制。Python、ROS 2 与 C# 的依赖按需安装。
 
 先查阅 @ref sdk_device_profiles ，确认单台设备的装配方向和可用档位。六轴数据接入方式见 @ref sdk_motion 。
 
 ## 开始使用
 
 1. 阅读 @ref sdk_build ，准备 USB 接入及运行依赖。
-2. 登记并选择相机后，运行 `StartCapture.cmd` 采集双流或三流。运行 `CxwlDepthPointCloud.exe -Out <已有目录>` 保存 PLY 和深度图。
-3. 接入相机后运行 `Example/bin/CxwlDepthViewer.exe`，或编译 `Example/c/QuickStart`。
+2. 登记并选择相机后，在 Windows 运行 `StartCapture.cmd`，Linux 运行 `./StartCapture.sh ID` 采集双流或三流。
+3. 需要保存 PLY 和深度图时，使用 `CxwlDepthPointCloud -Out <已有目录>`。Windows 还可使用 `Example/bin/CxwlDepthViewer.exe` 预览。
 
 ## 选择连接方式
 
@@ -31,6 +31,7 @@ C/C++ 使用同一个 DLL，调用方无需 Qt 开发环境。Qt Viewer 示例�
 - @ref sdk_lifecycle ：连接方式、停止与释放、线程、状态与错误处理。
 - @ref sdk_data ：数据格式、质量图、时间戳和坐标模型。@ref sdk_recorded_ply "读取录制的 PLY 文件" 包含文件头说明和 Python 示例。
 - @ref sdk_build ：目录、CMake、QtViewer 和运行部署。
+- @ref sdk_integrations ：Python、ROS 2 和 C# 的安装、选机及采集。
 - @ref sdk_registration ：独立配准示例、标定参数、投影公式和预览方向。
 - @ref sdk_usb ：USB、板端材料与驱动。
 - @ref sdk_rgb_lsc "Windows 独立 RGB 校正工具"。

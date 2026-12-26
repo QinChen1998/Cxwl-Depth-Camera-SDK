@@ -1,10 +1,16 @@
-# CXWL Depth Camera SDK 3.2.0 · Windows x64
+# CXWL Depth Camera SDK 3.3.0 · Windows x64
 
-3.2.0 支持 RV1103 的 0°、90° 和可选 IMU 装配。按[设备能力与 ToF 安装角度](sdk/device_profiles.md)选机配置。[六轴 IMU](sdk/motion.md) 默认关闭，原有双流应用可继续使用。
+3.3.0 支持 RV1103 的 0°、90° 和可选 IMU 装配。按[设备能力与 ToF 安装角度](sdk/device_profiles.md)选机配置。[六轴 IMU](sdk/motion.md) 默认关闭，原有双流应用可继续使用。
 
-在 `Base-Windows-x64.zip` 和 `IMU-Windows-x64.zip` 两种文件名后缀中选择所需版本。解压后按包内 `README.md` 配置 USB 网卡并登记设备。双击 `StartCapture.cmd`，基础版启动 RGB 与 ToF，IMU 适配版启动三流。两版使用相同的 SDK 3.2.0 和 ABI v3。USB 直连相机通过 RNDIS 网卡上的 CX2 TCP 8943 连接，三流还需目标档位支持 IMU。
+在 `Base-Windows-x64.zip` 和 `IMU-Windows-x64.zip` 两种文件名后缀中选择所需版本。解压后按包内 `README.md` 配置 USB 网卡并登记设备。双击 `StartCapture.cmd`，基础版启动 RGB 与 ToF，IMU 适配版启动三流。两版使用相同的 SDK 3.3.0 和 ABI v3。USB 直连相机通过 RNDIS 网卡上的 CX2 TCP 8943 连接，三流还需目标档位支持 IMU。
 
-C/C++ 共用一个 DLL、导入库和 ABI v3。C++ 可使用 DepthSdk.hpp 的辅助类型。SDK 3.2.0 提供 59 个公开函数以及 8×8、16×16、48×32 米制深度和原视频回调。每个进程使用一个采集会话。调用 `CxwlDepth_Connect` 或 `CxwlDepth_SetMode` 时传入相应 SDK 模式常量。 [六档模式值与厂商测距范围](sdk/specifications.md#原生深度档位与测距范围) · [API 参考](DEPTH_SDK_API_REFERENCE.md)
+C/C++ 共用一个 DLL、导入库和 ABI v3。C++ 可使用 DepthSdk.hpp 的辅助类型。SDK 3.3.0 提供 59 个公开函数以及 8×8、16×16、48×32 米制深度和原视频回调。每个进程使用一个采集会话。调用 `CxwlDepth_Connect` 或 `CxwlDepth_SetMode` 时传入相应 SDK 模式常量。 [六档模式值与厂商测距范围](sdk/specifications.md#原生深度档位与测距范围) · [API 参考](DEPTH_SDK_API_REFERENCE.md)
+
+## 选择深度和接入方式
+
+深度回调保持径向距离 R。需要前向深度时，在回调内调用 `CxwlDepth_CopyDepthImage` 选择 `CXWL_DEPTH_Z`，或在 Viewer 中选择「光轴深度 Z」。详见[图像、测量质量与坐标](sdk/data.md)。
+
+`Example/python` 提供 NumPy 封装源码、wheel、OpenCV 和 Open3D 示例。`Example/ros2` 提供相机节点、启动文件和 RViz 配置。`Example/csharp` 提供 .NET 8 工程。各工程单独安装或编译，使用 `SDK/bin` 中的运行库。[Python、ROS 2 和 C# 接入步骤](sdk/integrations.md)
 
 ## 连接与断开
 

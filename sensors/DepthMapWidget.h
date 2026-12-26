@@ -28,7 +28,7 @@ public:
     ~DepthMapWidget() override;
     void setCaptureClient(DepthSdkClient *controller);
     DepthSdkClient *captureClient() const;
-    void acceptRvDepth(const QByteArray &depth,const QJsonObject &metadata);
+    void acceptRvDepth(const QByteArray &depth, const QJsonObject &metadata, const QByteArray &xyz = {});
     void clearRvDepth(const QString &reason);
     DepthSnapshot snapshot() const;
     int selectedWidth() const;
@@ -60,6 +60,9 @@ private:
     QLabel *m_fpsLabel = nullptr;
     QPushButton *m_applyColorRange = nullptr;
     DepthSnapshot m_snapshot;
+    QComboBox *m_depthType = nullptr;
+    QByteArray m_zMetres;
+    void displayDepth();
     void initializeLabels();
     void syncSessionControls();
     void syncDisplayColors();

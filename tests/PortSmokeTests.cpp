@@ -871,6 +871,23 @@ int runPortSmokeTests(SensorMainWindow &window,const QString &path)
         wrong["depth_unit"] = "camera-Z_m_float32";
         window.depth()->acceptRvDepth(raw, wrong);
         check("NATIVE_VIEW_REJECTS_RETIRED_DEPTH_UNIT", window.depth()->snapshot().metresFloat32LE.isEmpty());
+        auto *quantity = window.depth()->findChild<QComboBox *>("rvDepthType");
+        QByteArray slant = raw;
+        qToLittleEndian<quint32>(0x3fa00000, slant.data()); // R=1.25 m, fixture Z=1 m
+        submitDepth(slant, metadata);
+        bool dual = quantity && quantity->currentIndex() == 0 && window.depth()->snapshot().metresFloat32LE == slant;
+        if (quantity) {
+            quantity->setCurrentIndex(1);
+            const auto z = window.depth()->snapshot();
+            QString pathZ;
+            dual &= z.metresFloat32LE == raw && z.metadata["depth_unit"] == "sensor_z_m_float32"
+                && z.save(output.path(), &pathZ) && QDir(pathZ).entryList({"depth_z_*.f32"}).size() == 1;
+            window.depth()->acceptRvDepth(slant, metadata);
+            dual &= window.depth()->snapshot().metresFloat32LE.isEmpty();
+            quantity->setCurrentIndex(0);
+            dual &= window.depth()->snapshot().metresFloat32LE == slant;
+        }
+        check("SAME_FRAME_RADIAL_AND_Z_PREVIEW_SAVE_NO_FALLBACK", dual);
         window.depth()->acceptRvDepth(raw, metadata);
         session->m_capture = {{"retaining_display", true}};
         DepthSdkClient::captureEvent(session, CXWL_DEPTH_EVENT_DEPTH_CLEARED);
