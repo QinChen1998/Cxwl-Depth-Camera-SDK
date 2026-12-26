@@ -1,4 +1,6 @@
-# Linux 深度相机 SDK 3.1.2
+# Linux 深度相机 SDK 3.2.0
+
+3.2.0 新增[六轴 IMU 采集](sdk/motion.md)。默认关闭，按设备查询支持的档位。原有双流应用可继续使用。
 
 适用于 Ubuntu 22.04 x86-64 和小端 ARM64，公开 C ABI v3 和 C++17 封装。应用从 ABI v1 或 v2 迁移时，按 `SDK/include/DepthSdk.h` 重新编译。RV1103 相机使用随完整镜像预装的 `1.0.0-preview.3-usb-direct` 服务。本机须有 RNDIS 驱动，主机请求签名使用系统 OpenSSL 3（Ubuntu 的 `libssl3`）。
 

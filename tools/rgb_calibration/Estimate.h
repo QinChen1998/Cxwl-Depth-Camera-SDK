@@ -1,8 +1,13 @@
 #pragma once
 
+#include <cstdint>
+#ifdef CXWL_RGB_ESTIMATOR_ONLY
+#include <string_view>
+#else
 #include <QByteArrayView>
 #include <QJsonArray>
 #include <QJsonObject>
+#endif
 #include <array>
 #include <map>
 #include <vector>
@@ -37,9 +42,16 @@ struct Fit {
     double after = 0;
 };
 
-Frame measure(QByteArrayView raw);
+#ifdef CXWL_RGB_ESTIMATOR_ONLY
+using RawView = std::string_view;
+#else
+using RawView = QByteArrayView;
+#endif
+Frame measure(RawView raw);
 Fit estimate(const Bracket &bracket);
+#ifndef CXWL_RGB_ESTIMATOR_ONLY
 bool compatible(const QJsonObject &iq);
 QJsonArray greenReference(const QJsonObject &original);
 QJsonObject apply(const QJsonArray &greenReference, QJsonObject current, const Fit &fit);
+#endif
 }

@@ -1,6 +1,7 @@
 #include "Calibration.h"
 #include "../../RuntimeDiscovery.h"
 #include "../../sdk/windows/DeviceService.h"
+#include "../../sdk/windows/CustomerCalibration.h"
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -21,6 +22,11 @@
 namespace {
 QJsonObject run(const QString &path, const QString &serial, bool write) {
     try {
+        const auto endpoint=DeviceService::inspect(serial);
+        if (!endpoint.product.isEmpty()) {
+            const auto result=DeviceService::Product::dualGreen(endpoint,write ? "MEASURE" : "LSC");
+            return result["rgb_lsc"].toObject();
+        }
         const auto profiles = RvDeviceStore(path).profiles();
         for (const auto &profile : profiles) {
             if (profile.serial != serial || profile.serviceInstance.isEmpty()) continue;

@@ -69,7 +69,7 @@ $exampleRoot = Join-Path $output 'Example'
 $exampleBin = Join-Path $exampleRoot 'bin'
 New-Item -ItemType Directory -Path $exampleBin | Out-Null
 # Example/bin contains small launchers; all applications and dependencies live once in SDK/bin.
-foreach ($name in 'DepthQuality','DeviceManagement','PointCloud') {
+foreach ($name in 'DepthQuality','DeviceManagement','PointCloud','Imu') {
     $directory = Join-Path $exampleRoot "c/$name"
     New-Item -ItemType Directory -Path $directory | Out-Null
     Copy-Item -LiteralPath (Join-Path $project "sdk/examples/$name.c") -Destination $directory
@@ -83,7 +83,7 @@ foreach ($name in 'SampleSupport.h','SampleJson.h','ExpectedExports.h') {
 foreach ($name in 'ProductVersion.rc','DepthSdkVersion.h') {
     Copy-Item -LiteralPath (Join-Path $project "sdk/$name") -Destination $common
 }
-foreach ($pair in @(@('cpp/QuickStart','CppQuickStart.cpp'),@('cpp/ThreadedCapture','ThreadedCapture.cpp'),@('c/SelfTest','SelfTest.c'))) {
+foreach ($pair in @(@('cpp/QuickStart','CppQuickStart.cpp'),@('cpp/Imu','Imu.cpp'),@('cpp/ThreadedCapture','ThreadedCapture.cpp'),@('c/SelfTest','SelfTest.c'))) {
     $destination = Join-Path $exampleRoot $pair[0]
     New-Item -ItemType Directory -Path $destination | Out-Null
     Copy-Item -LiteralPath (Join-Path $project ('sdk/examples/' + $pair[1])) -Destination $destination
@@ -174,7 +174,7 @@ $manifest | ConvertTo-Json | Set-Content -LiteralPath $manifestPath -Encoding ut
 & (Join-Path $script 'build-examples.ps1') -BuildDirectory $sampleBuild -CMake $cmakeExecutable -WithViewer -WithRgbdOverlay -QtRoot $QtRoot -RunOfflineTests
 # The CI staging directory is used only to build and run these consumer examples.
 if ($ValidateExamplesOnly) { return }
-foreach ($name in 'QuickStart','Quality','DeviceManagement','PointCloud','CppQuickStart','ThreadedCapture','SelfTest') {
+foreach ($name in 'QuickStart','Quality','DeviceManagement','PointCloud','CppQuickStart','Imu','CppImu','ThreadedCapture','SelfTest') {
     $profile = if ($name -eq 'SelfTest') { 'MINIMAL' } else { 'STANDARD' }
     Copy-Item -LiteralPath (Join-Path $sampleBuild "bin/$profile/Release/CxwlDepth$name.exe") -Destination $bin -Force
 }
@@ -266,7 +266,7 @@ if (Test-Path -LiteralPath $livePath -PathType Leaf) {
     tested_windows_version = [Environment]::OSVersion.Version.ToString()
     compiler = 'Visual Studio 2022 v143 x64'
     configuration = 'Release'
-    examples_built = @('QuickStart','Quality','DeviceManagement','PointCloud','CppQuickStart','ThreadedCapture','SelfTest','RgbdOverlay')
+    examples_built = @('QuickStart','Quality','DeviceManagement','PointCloud','CppQuickStart','Imu','CppImu','ThreadedCapture','SelfTest','RgbdOverlay')
     viewer_built_from_packaged_sources = $true
     reproduce = 'powershell -File Script/build-examples.ps1 -BuildDirectory ../cxwl-build -WithViewer -WithRgbdOverlay -QtRoot $env:CXWL_QT_ROOT -RunOfflineTests'
     build_commands = 'Doc/example-build-validation.json'

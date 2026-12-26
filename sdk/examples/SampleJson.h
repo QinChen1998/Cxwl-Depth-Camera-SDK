@@ -51,11 +51,23 @@ static const char *sample_json_member(const char *object,const char *name)
     }
     return NULL;
 }
-static int sample_json_text(const char *value,const char *expected)
+static inline int sample_scan_id(const char *snapshot, char out[33])
+{
+    const char *value=sample_json_member(snapshot,"scan_id");
+    if (!value || *value++!='"' || strspn(value,"0123456789abcdef")!=32 || value[32]!='"') return 0;
+    memcpy(out,value,32);
+    out[32]=0;
+    return 1;
+}
+static inline int sample_json_text(const char *value,const char *expected)
 {
     if(!value) return 0;
     const size_t length=strlen(expected);
     const char *end=sample_json_skip(value,0);
     return end && *value=='"' && (size_t)(end-value)==length+2 && !memcmp(value+1,expected,length);
+}
+static inline int sample_json_true(const char *value)
+{
+    return value && !strncmp(value,"true",4) && sample_json_skip(value,0)==value+4;
 }
 #endif

@@ -17,7 +17,7 @@ QImage overlayImage(const ImagePair &pair);
 
 class Capture {
 public:
-    explicit Capture(const Calibration &calibration);
+    explicit Capture(const Calibration &calibration, const QByteArray &productSn = {});
     void start();
     void close();
     QString error() const;
@@ -40,5 +40,7 @@ private:
     QByteArray device_, generation_;
     QString error_;
     bool closing_ = false;
+    QByteArray productSn_;
+    std::optional<cxwl::Manager> manager_;
     std::optional<cxwl::Session> session_;
 };

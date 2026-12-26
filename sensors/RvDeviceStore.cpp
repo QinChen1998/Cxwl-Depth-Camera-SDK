@@ -104,7 +104,10 @@ void RvDeviceProfile::validate() const {
     require(lastConnected.isEmpty()||(lastConnected.size()<=32&&QDateTime::fromString(lastConnected,Qt::ISODate).isValid()), "Invalid last connection time");
 }
 QString RvDeviceProfile::defaultName() const { return QStringLiteral("CXWL Depth Camera - ") + serial; }
-QString RvDeviceProfile::identity() const { return serviceInstance.isEmpty() ? publicKey : QStringLiteral("usb-v2:") + serviceInstance; }
+QString RvDeviceProfile::identity() const {
+    if(!attachedProduct.isEmpty()) return QStringLiteral("cx3:")+attachedProduct["certificate_sha256"].toString();
+    return serviceInstance.isEmpty() ? publicKey : QStringLiteral("usb-v2:") + serviceInstance;
+}
 QString RvDeviceProfile::fingerprint() const {
     if(serviceInstance.isEmpty()) return RvDeviceStore::keyFingerprint(publicKey);
     const auto hash=QCryptographicHash::hash(identity().toLatin1(),QCryptographicHash::Sha256);

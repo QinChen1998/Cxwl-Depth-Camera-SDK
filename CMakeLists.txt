@@ -35,6 +35,13 @@ target_include_directories(CxwlDepthSdk PUBLIC
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/sdk>" "$<INSTALL_INTERFACE:include>"
     PRIVATE third_party/ffmpeg_7_1_3)
 target_compile_definitions(CxwlDepthSdk PRIVATE CXWL_DEPTH_SDK_BUILD CXWL_INSTALLER_BUILD)
+set(CX101_DEVICE_ROOT_HEADER "" CACHE FILEPATH "Approved CX101 public device CA string literal header")
+if(CX101_DEVICE_ROOT_HEADER)
+    if(NOT IS_ABSOLUTE "${CX101_DEVICE_ROOT_HEADER}" OR NOT EXISTS "${CX101_DEVICE_ROOT_HEADER}")
+        message(FATAL_ERROR "Use an absolute path to the approved public device CA header")
+    endif()
+    target_compile_definitions(CxwlDepthSdk PRIVATE CX101_DEVICE_ROOT_HEADER="${CX101_DEVICE_ROOT_HEADER}")
+endif()
 target_link_libraries(CxwlDepthSdk PRIVATE Qt6::Core Qt6::Gui Qt6::Network Qt6::Concurrent Threads::Threads OpenSSL::Crypto ${CMAKE_DL_LIBS})
 set(exports_map "${CMAKE_CURRENT_SOURCE_DIR}/tools/linux/exports.map")
 target_link_options(CxwlDepthSdk PRIVATE "LINKER:--version-script=${exports_map}" LINKER:-z,defs)
@@ -58,6 +65,11 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/cxwl-depth-sdk.pc" DESTINATION lib/pk
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(cxwl_imu_decoder_tests tests/ImuDecoderTests.cpp)
+    target_compile_features(cxwl_imu_decoder_tests PRIVATE cxx_std_17)
+    target_compile_options(cxwl_imu_decoder_tests PRIVATE -UNDEBUG)
+    add_test(NAME imu_decoder COMMAND cxwl_imu_decoder_tests)
+
     add_executable(cxwl_cpp_tests tests/test_sdk_cpp_helpers.cpp)
     target_compile_features(cxwl_cpp_tests PRIVATE cxx_std_17)
     target_compile_options(cxwl_cpp_tests PRIVATE -UNDEBUG)

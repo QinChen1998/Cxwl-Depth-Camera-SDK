@@ -82,6 +82,9 @@ bool run(const QList<Exchange> &script, const QList<int> &expectedFrames)
         });
     });
     RvDtofBoardStream stream(identity, nullptr, "127.0.0.1", server.serverPort());
+    // The default decode worker must end with its stream, before Qt application shutdown.
+    auto *pool = stream.findChild<QThreadPool *>("rvLiveDecodePool", Qt::FindDirectChildrenOnly);
+    if (!pool || pool->maxThreadCount()!=1) return false;
     stream.rawFrame = [&](const RvTofFrame &frame) { frames.append(frame.metadata["tof_sequence"].toInt()); };
     stream.error = [&](const QString &reason) { failure = reason; loop.quit(); };
     QTimer::singleShot(4000, &loop, &QEventLoop::quit);

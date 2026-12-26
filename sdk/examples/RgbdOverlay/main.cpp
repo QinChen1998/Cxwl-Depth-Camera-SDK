@@ -81,6 +81,7 @@ int main(int argc, char **argv)
     QCommandLineParser parser;
     parser.setApplicationDescription("CXWL RGB / ToF registration, normal 48x32 mode");
     parser.addHelpOption();
+    parser.addOption({"sn", "Select a verified camera by product S/N.", "SN"});
     parser.addOption({"save", "Save one registered RGB image from the selected camera.", "file.png"});
     parser.addOption({"project", "Project one native ToF point without a camera.", "X,Y,Z"});
     parser.addOption({"calibration", "Use a compatible ToF-to-RGB calibration JSON.", "file", ":/rgbd/tof_to_rgb.json"});
@@ -89,8 +90,11 @@ int main(int argc, char **argv)
         const auto calibration = loadCalibration(parser.value("calibration"));
         if (!parser.positionalArguments().isEmpty() || (parser.isSet("project") && parser.isSet("save")))
             throw std::invalid_argument("Choose one operation. See --help");
+        if (parser.isSet("sn") && (parser.isSet("project") || parser.values("sn").size() != 1
+               || parser.value("sn").trimmed().isEmpty()))
+            throw std::invalid_argument("Specify one camera S/N for capture only");
         if (parser.isSet("project")) return projectPoint(parser.value("project"), calibration);
-        Capture capture(calibration);
+        Capture capture(calibration, parser.value("sn").toUtf8());
         int result;
         if (parser.isSet("save")) result = savePair(*app, capture, parser.value("save"));
 #ifdef _WIN32

@@ -284,7 +284,7 @@ enum {
 };
 /** @brief 日志级别和日志阈值
  *
- * 用于 CxwlDepth_SetLogCallback 的阈值和 CxwlDepthLogCallback 的消息级别。阈值接收数值小于或等于它的级别，当前 SDK 输出同步 API 错误日志。
+ * 用于 CxwlDepth_SetLogCallback 的阈值和 CxwlDepthLogCallback 的消息级别。阈值接收数值小于或等于它的级别，同步调用失败按错误级记录，正常等待停采回执按信息级记录。
  */
 enum {
     CXWL_DEPTH_LOG_ERROR = 1, /**< 错误级，用于报告同步 API 失败。 */
@@ -332,9 +332,9 @@ typedef struct CxwlDepthErrorInfo {
          message_utf8[512]; /**< 该错误码的简短诊断说明。 */
 } CxwlDepthErrorInfo;
 
-/** @brief 接收 SDK 的同步 API 错误日志。
+/** @brief 接收 SDK 的同步调用及停采进度日志。
  * @param[in] user 调用 CxwlDepth_SetLogCallback 时传入的上下文。
- * @param[in] severity 本条日志的级别，使用 `CXWL_DEPTH_LOG_*` 常量。当前消息为错误级。
+ * @param[in] severity 本条日志的级别，使用 `CXWL_DEPTH_LOG_*` 常量。正常关闭中等待回执为信息级，错误线程或回调内禁止的操作仍为错误级。
  * @param[in] message_utf8 以 NUL 结尾的 UTF-8 日志，包含 API 名和结果说明。地址仅在回调期间有效。
  * @note 在报告错误的线程同步调用。回调中禁止调用 SDK。注册和注销必须与其他线程的 SDK 调用串行。
  * @see CxwlDepth_SetLogCallback
@@ -457,8 +457,8 @@ CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_GetVersionInfo(CxwlDept
  */
 CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_GetLastError(CxwlDepthErrorInfo *error);
 /**
- * @brief 设置进程级错误日志回调；空回调关闭日志。
- * @param[in] severity 日志阈值 ERROR、WARNING 或 INFO；当前输出 API 错误。
+ * @brief 设置进程级日志回调，空回调关闭日志。
+ * @param[in] severity 日志阈值 ERROR、WARNING 或 INFO。选择 INFO 可观察关闭等待，调用方仍须派发事件并重试到返回 OK。
  * @param[in] callback 同步日志回调，NULL 禁用；回调中禁止调用 SDK。
  * @param[in] user 原样传递给回调的上下文；有效期须覆盖回调订阅。
  * @return OK 成功；INVALID_ARGUMENT 阈值无效；BUSY 正在创建／释放或处于回调；WRONG_THREAD 非现有句柄的所有者线程；UNAVAILABLE 内部异常。
@@ -661,9 +661,9 @@ CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Reconnect(CxwlDepthSess
 /**
  * @brief 清理所选设备的故障状态，并恢复配套采集运行环境。
  * @param[in] manager 有效设备管理器，必须在创建它的线程使用。
- * @param[in] device_id_utf8 CxwlDepth_ListSavedDevicesAlloc 返回的设备标识。
+ * @param[in] device_id_utf8 旧机用已登记 ID。CX101 客户机传入同一管理器本次扫描中可选设备的 device_id。
  * @return OK 恢复请求已受理；BUSY 仍有采集句柄或操作进行中；DEVICE_NOT_FOUND 设备未登记或未就绪；INVALID_ARGUMENT 参数无效；WRONG_THREAD 线程错误；UNAVAILABLE 无法受理。
- * @note 先 Disconnect 至 OK，再调用本接口。继续 PollDeviceManager，收到 RECOVERY_CHANGED 后通过 CxwlDepth_GetDeviceManagerStateAlloc 查询 recovery 对象。state=ready 表示恢复完成，再用 ConnectWithOptions 启动所需模式。恢复会保留故障证据、核对采集所有权、清理已退出的故障锁，并按需更新配套运行文件。活动采集客户端须先断开。
+ * @note 先调用 Disconnect 至 OK。操作受理后继续 PollDeviceManager，收到 RECOVERY_CHANGED 后通过 CxwlDepth_GetDeviceManagerStateAlloc 查询 recovery 对象。仅 state=ready 表示完成。CX101 客户机只执行固件允许的本机恢复动作，恢复后需重新扫描再按整机号连接。旧机保留故障证据、核对采集所有权、清理已退出的故障锁并按需更新配套运行文件，之后使用 ConnectWithOptions 连接。
  * @see CxwlDepth_GetDeviceManagerStateAlloc
  */
 CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_RecoverDevice(
@@ -786,8 +786,8 @@ CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_SetConnectionTarget(
 /**
  * @brief 在采集句柄已释放后检查／修复或维护受管板端文件。
  * @param[in] manager 有效管理器句柄，必须在创建它的线程使用。
- * @param[in] device_id_utf8 枚举得到的设备 ID，不使用列表索引。
- * @param[in] operation BOARD_REPAIR 修复文件，BOARD_MAINTENANCE 另归档清理旧副本。
+ * @param[in] device_id_utf8 旧机用已登记 ID。CX101 客户机传入同一管理器本次扫描中可选设备的 device_id。
+ * @param[in] operation BOARD_REPAIR 执行修复，BOARD_MAINTENANCE 执行维护。CX101 客户机仅执行固件预设动作，操作后需重新扫描。
  * @return OK 已受理；INVALID_ARGUMENT 句柄或参数无效；BUSY 尚未空闲或仍在回调；WRONG_THREAD 非所有者线程；UNAVAILABLE 内部操作失败。DEVICE_NOT_FOUND 登记目标不存在、未就绪或检查 ID 已失效。
  * @see @ref sdk_lifecycle
  */
@@ -863,6 +863,81 @@ CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_GetUsbStatusAlloc(
 CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_ListSavedDevicesAlloc(
     CxwlDepthDeviceManager *manager, char **json_utf8, uint32_t *byte_count);
 
+/** @brief 板端双绿校正操作。只允许从相机实采计算或恢复本机出厂值。 */
+enum {
+    CXWL_DEPTH_RGB_MEASURE = 1, /**< 对准均匀白场，执行采集、试载、校验和提交。 */
+    CXWL_DEPTH_RGB_RESTORE_FACTORY = 2 /**< 恢复该机签发的出厂 IQ，保留身份。 */
+};
+
+/**
+ * @brief 在空闲管理器的所有者线程同步枚举已配置 USB 网卡，返回本轮 scan_id 和 devices。
+ * @param[in] manager 空闲的设备管理器。
+ * @param[out] json_utf8 SDK 分配的快照。失败时为 NULL。
+ * @param[out] byte_count 含结尾 NUL 的字节数。失败时为 0。
+ * @note 每个接口独立核验，旧机或核验失败的设备不可按整机号选择。调用 CxwlDepth_FreeJson 释放快照。
+ * @return 成功返回 OK。离线测试或运行环境不可用时返回 UNAVAILABLE。
+ */
+CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_ListAttachedDevicesAlloc(
+    CxwlDepthDeviceManager *manager, char **json_utf8, uint32_t *byte_count);
+
+/** @brief 要求从配套的 USB 维修服务核实镜像构建号。只读，无需密码。 */
+enum { CXWL_DEPTH_FIRMWARE_REQUIRE_BUILD = 1 };
+
+/**
+ * @brief 在管理器所有者线程重新读取当前相机的服务版本，可选核实镜像构建号。
+ * @param[in] manager 已完成枚举且空闲的管理器。
+ * @param[in] sn_utf8 选中的 12 位大写整机 S/N，支持 4-4-4 分组。
+ * @param[in] scan_id_utf8 同一管理器上最近一次有效的 scan_id。
+ * @param[in] flags 传 0 只访问相机服务。传 CXWL_DEPTH_FIRMWARE_REQUIRE_BUILD 同时要求核实镜像构建号。
+ * @param[out] json_utf8 调用 CxwlDepth_FreeJson 释放的 UTF-8 快照。失败时为 NULL。
+ * @param[out] byte_count 含结尾 NUL 的字节数。失败时为 0。
+ * @note 只读且同步。成功后同一扫描仍可连接，不会开始采集或登记主机。失败时应重新枚举。
+ * @return 成功返回 OK。换机或扫描过期返回 DEVICE_NOT_FOUND。缺少要求的实读信息返回 UNAVAILABLE。
+ */
+CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_QueryFirmwareAlloc(
+    CxwlDepthDeviceManager *manager, const char *sn_utf8, const char *scan_id_utf8, uint32_t flags,
+    char **json_utf8, uint32_t *byte_count);
+
+/**
+ * @brief 使用同一空闲管理器最近一次扫描的 scan_id 和 12 位大写整机 S/N 连接，支持 4-4-4 分组。
+ * @param[in] manager 空闲的设备管理器。
+ * @param[in] sn_utf8 选定的整机 S/N。
+ * @param[in] scan_id_utf8 最新一次可用的扫描标识。
+ * @param[in] mode SDK 的六档模式之一。
+ * @param[in] frame 可选的借用帧回调。
+ * @param[in] event 可选事件回调。
+ * @param[in] user 传给回调的用户指针。
+ * @param[out] session 成功时返回采集句柄，失败为 NULL。
+ * @note 启动前同步复核唯一设备、签发证书、启动 ID 和网卡。不登记主机。管理器须保留至断开完成。
+ * @return OK 表示已接受采集请求。重号、换机和过期扫描返回 DEVICE_NOT_FOUND。
+ */
+CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_ConnectByProductSn(
+    CxwlDepthDeviceManager *manager, const char *sn_utf8, const char *scan_id_utf8, uint32_t mode,
+    CxwlDepthFrameCallback frame, CxwlDepthEventCallback event, void *user, CxwlDepthSession **session);
+
+/**
+ * @brief 启动板端双绿校正或恢复出厂值。仅适用于支持此能力的已签发客户机。
+ * @param[in] manager 所有者线程上的空闲管理器。先完成停采和断开。
+ * @param[in] sn_utf8 本次扫描的整机号。
+ * @param[in] scan_id_utf8 最近一次扫描的标识。
+ * @param[in] operation CXWL_DEPTH_RGB_MEASURE 或 CXWL_DEPTH_RGB_RESTORE_FACTORY。
+ * @return OK 表示已受理。目标变化返回 DEVICE_NOT_FOUND。回调重入或正在采集返回 BUSY。
+ * @note 继续调用 PollDeviceManager，收到 MAINTENANCE_CHANGED 后读取 maintenance。仅 state=ready 且 rgb_lsc.verified 为真表示完成。
+ * @warning 写入操作需用户明确选择。测量前用均匀照明的白板覆盖画面。结果不明时先重新扫描并对账，勿自动重试。
+ */
+CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_ApplyDualGreen(
+    CxwlDepthDeviceManager *manager, const char *sn_utf8, const char *scan_id_utf8, uint32_t operation);
+
+/**
+ * @brief 取得按号连接时核验的整机、参数及能力快照，使用 CxwlDepth_FreeJson 释放。
+ * @param[in] session 按整机号连接的采集句柄。
+ * @param[out] json_utf8 SDK 分配的快照。失败时为 NULL。
+ * @param[out] byte_count 含结尾 NUL 的字节数。失败时为 0。
+ * @return 成功返回 OK。旧机或非整机号会话返回 UNAVAILABLE。
+ */
+CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_GetProductInfoAlloc(
+    CxwlDepthSession *session, char **json_utf8, uint32_t *byte_count);
+
 /**
  * @brief 一次分配并返回设备管理器诊断状态的 UTF-8 JSON 快照。
  * @param[in] manager 有效句柄；必须在创建句柄的所有者线程调用。
@@ -883,6 +958,121 @@ CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_GetDeviceManagerStateAl
  * @see @ref sdk_json
  */
 CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_FreeJson(char *json_utf8);
+
+/** @brief 采集配置。默认关闭 IMU，独立 IMU 流不提供逐帧同步。 */
+enum {
+    CXWL_MOTION_OFF=0,          /* legacy RGB + ToF */
+    CXWL_MOTION_IMU=1           /* camera + IMU, no synchronization claim */
+};
+/** @brief 样本时间标志，可按位组合。只在 TIME_VALID 置位时使用板端单调时间。 */
+enum {
+    CXWL_IMU_TIME_VALID=1u, CXWL_IMU_INTERVAL_VALID=2u,
+    CXWL_IMU_TICK_REJECTED=4u, CXWL_IMU_TIME_WARMUP=8u,
+    CXWL_IMU_NO_FIT=16u, CXWL_IMU_CLOCK_RESET=32u
+};
+/** @brief 批次中断标志，可按位组合。遇到未知损失时应重置积分。 */
+enum {
+    CXWL_IMU_FIFO_RESTART=1u, CXWL_IMU_PIPE_GAP=2u,
+    CXWL_IMU_HOST_GAP=4u, CXWL_IMU_UNKNOWN_LOSS=8u, CXWL_IMU_SOURCE_GAP=16u
+};
+/** @brief IMU 运行状态。时间拟合预热期间可先使用原始值。 */
+enum {
+    CXWL_MOTION_IDLE=0, CXWL_MOTION_STARTING=1, CXWL_MOTION_RAW_READY=2,
+    CXWL_MOTION_FAULT=5
+};
+/** @brief 所选相机服务的 IMU 能力。imu_modes 的位序为公开档位值减一。 */
+typedef struct CxwlDepthMotionCapabilities {
+    uint32_t size; /**< 调用方设置为 sizeof(CxwlDepthMotionCapabilities)。 */
+    uint32_t protocol_version; /**< 0 表示服务未提供 IMU，1 表示支持当前批次格式。 */
+    uint32_t imu_modes; /**< 支持的深度档位位图。硬件是否就绪需在开流时检查。 */
+    uint32_t reserved_modes; /**< 保留为零。 */
+    uint32_t axes, tick_bits, batch_capacity; /**< 轴数、计数器位数及每批最大样本数。 */
+    uint32_t reserved; /**< 保留为零。 */
+    float accel_range_g, gyro_range_dps; /**< 正向满量程，单位为 g 和度每秒。 */
+    double accel_si_per_lsb, gyro_si_per_lsb; /**< 加速度与角速度的原始值换算系数。 */
+} CxwlDepthMotionCapabilities;
+
+/** @brief 采集选项。新会话初始为 OFF。 */
+typedef struct CxwlDepthMotionOptions {
+    uint32_t size; /**< 设置为 sizeof(CxwlDepthMotionOptions)。 */
+    uint32_t profile; /**< CXWL_MOTION_OFF 或 CXWL_MOTION_IMU。 */
+    uint32_t queue_batches; /**< 1 到 256 批。0 表示默认 64 批。 */
+    uint32_t reserved; /**< 必须为零。 */
+} CxwlDepthMotionOptions;
+
+/** @brief 单个六轴样本，沿传感器自身 XYZ 轴排列。数组步长固定为 80 字节。 */
+typedef struct CxwlDepthImuSample {
+    uint64_t sequence; /**< 当前采集代次内的样本序号。 */
+    uint64_t timestamp_ns; /**< 板端单调时间估计，须检查 TIME_VALID。 */
+    uint64_t earliest_ns, latest_ns; /**< 估计区间，须检查 INTERVAL_VALID。 */
+    uint32_t tick24, flags; /**< 24 位芯片计数器及时间标志位。 */
+    int16_t gyro_raw[3], accel_raw[3]; /**< 有符号原始读数。 */
+    float gyro_rad_s[3]; /**< 角速度，弧度每秒。 */
+    float specific_force_m_s2[3]; /**< 比力，米每二次方秒，包含静止时的重力响应。 */
+    uint32_t reserved; /**< 保留为零。 */
+} CxwlDepthImuSample;
+
+/** @brief IMU 批次。指针和样本均仅在本次回调中有效。 */
+typedef struct CxwlDepthImuBatch {
+    uint32_t size, count; /**< 结构字节数及 samples 数组长度。 */
+    uint64_t session_epoch; /**< 与图像流共用的会话代次。 */
+    const char *capture_generation_utf8; /**< 借用的板端采集代次字符串。 */
+    uint32_t imu_epoch, discontinuity; /**< IMU 连续区间编号、批次前的中断标志。 */
+    uint64_t first_sequence, known_missing_before; /**< 首个序号和本批之前已知的缺失样本数。 */
+    uint64_t fifo_done_ns; /**< 板端读完该批 FIFO 的单调时间，不代表单样本测量时间。 */
+    const CxwlDepthImuSample *samples; /**< 按序号排列的样本。 */
+} CxwlDepthImuBatch;
+
+/** @brief 当前代次的输入、派发和丢样统计。计数单位以字段说明为准。 */
+typedef struct CxwlDepthMotionStatus {
+    uint32_t size, profile, state, imu_epoch; /**< 结构字节数、配置、运行状态、IMU 连续区间编号。 */
+    uint64_t session_epoch, last_sequence; /**< 会话代次和最新接收的样本序号。 */
+    uint64_t samples_received, samples_dispatched; /**< 接收样本数及所有者线程已从队列取出的样本数。 */
+    uint64_t fifo_restarts, pipe_gaps; /**< FIFO 重启次数、板端通道中断次数。 */
+    uint64_t host_dropped_samples, invalid_time_samples; /**< 主机队列溢出的样本数及时间无效样本数。 */
+    uint64_t source_missing_samples, discarded_on_stop; /**< 板端已知缺失样本数及停采时剩余的样本数。 */
+    double measured_hz; /**< 根据板端连续样本数和 FIFO 读完时间计算的平均采样率。 */
+    uint32_t queued_batches, queue_high_water; /**< 待派发批数与本代次最大排队批数。 */
+} CxwlDepthMotionStatus;
+
+/** @brief 所有者线程中的独立 IMU 批次回调。异步使用前必须复制。 */
+typedef void (CXWL_DEPTH_CALL *CxwlDepthImuCallback)(void *user, const CxwlDepthImuBatch *batch);
+
+/**
+ * @brief 核对已选设备并查询 IMU 能力。
+ * @param[in] session 所有者线程上的已选机会话。
+ * @param[out] out 预先填写 size 的能力结构。
+ * @return 旧服务返回 OK 和零掩码。未选机返回 DEVICE_NOT_FOUND，忙时返回 BUSY。
+ * @note 此查询需要设备通信。开流时还会重新核对设备和服务能力。
+ */
+CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_GetMotionCapabilities(
+    CxwlDepthSession *session, CxwlDepthMotionCapabilities *out);
+/**
+ * @brief 停采且空闲时配置 IMU。此操作不会自动开流。
+ * @param[in] session 所有者线程上的会话。
+ * @param[in] options 填写 size 和 profile，未用字段置零。
+ * @return 成功返回 OK。旧服务开启 IMU 返回 UNAVAILABLE，运行中返回 BUSY，选项无效返回 INVALID_ARGUMENT。
+ */
+CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_SetMotionOptions(
+    CxwlDepthSession *session, const CxwlDepthMotionOptions *options);
+/**
+ * @brief 订阅或取消 IMU 批次，独立于图像和事件回调。
+ * @param[in] session 所有者线程上的会话。
+ * @param[in] callback 接收函数，传 NULL 取消。取消后仍需停采才能关闭硬件。
+ * @param[in] user 自定义指针，传给本回调。
+ * @return 成功返回 OK，回调内修改订阅返回 BUSY，跨线程返回 WRONG_THREAD。
+ */
+CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_SubscribeImu(
+    CxwlDepthSession *session, CxwlDepthImuCallback callback, void *user);
+/**
+ * @brief 读取当前代次的 IMU 运行状态与统计。
+ * @param[in] session 所有者线程上的会话，可在 IMU 回调内读取。
+ * @param[out] out 预先填写 size 的状态结构。
+ * @return 成功返回 OK，结构容量不足返回 BUFFER_TOO_SMALL。
+ * @note 停采后保留统计，重新配置或新一代开流时清零。停采完成由 GetSessionStatus 判断。
+ */
+CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_GetMotionStatus(
+    CxwlDepthSession *session, CxwlDepthMotionStatus *out);
 
 #pragma pack(pop)
 
@@ -905,6 +1095,11 @@ CXWL_DEPTH_LAYOUT(manager_status, sizeof(CxwlDepthManagerStatus) == 24);
 CXWL_DEPTH_LAYOUT(device, sizeof(CxwlDepthDeviceInfo) == 616);
 CXWL_DEPTH_LAYOUT(capabilities, sizeof(CxwlDepthCapabilities) == 72);
 CXWL_DEPTH_LAYOUT(extended_frame, sizeof(CxwlDepthFrameEx) == 176 && offsetof(CxwlDepthFrameEx, valid_mask) == 144);
+CXWL_DEPTH_LAYOUT(motion_options, sizeof(CxwlDepthMotionOptions) == 16);
+CXWL_DEPTH_LAYOUT(motion_capabilities, sizeof(CxwlDepthMotionCapabilities) == 56);
+CXWL_DEPTH_LAYOUT(imu_sample, sizeof(CxwlDepthImuSample) == 80 && offsetof(CxwlDepthImuSample, gyro_rad_s) == 52);
+CXWL_DEPTH_LAYOUT(imu_batch, sizeof(CxwlDepthImuBatch) == 64 && offsetof(CxwlDepthImuBatch, samples) == 56);
+CXWL_DEPTH_LAYOUT(motion_status, sizeof(CxwlDepthMotionStatus) == 112);
 #undef CXWL_DEPTH_LAYOUT
 
 #ifdef __cplusplus

@@ -139,6 +139,13 @@ def run(dll_path, work):
     poll_manager = bind("PollDeviceManager", handle)
     list_saved = bind("ListSavedDevices", handle, c.c_void_p, c.POINTER(c.c_uint32))
     list_saved_alloc = bind("ListSavedDevicesAlloc", handle, c.POINTER(handle), c.POINTER(c.c_uint32))
+    attached = bind("ListAttachedDevicesAlloc", handle, c.POINTER(handle), c.POINTER(c.c_uint32))
+    product = bind("GetProductInfoAlloc", handle, c.POINTER(handle), c.POINTER(c.c_uint32))
+    query = bind("QueryFirmwareAlloc", handle, c.c_char_p, c.c_char_p, c.c_uint32,
+                 c.POINTER(handle), c.POINTER(c.c_uint32))
+    green = bind("ApplyDualGreen", handle, c.c_char_p, c.c_char_p, c.c_uint32)
+    by_sn = bind("ConnectByProductSn", handle, c.c_char_p, c.c_char_p, c.c_uint32,
+                 handle, handle, handle, c.POINTER(handle))
     free_json = bind("FreeJson", handle)
     manager_state = bind("GetDeviceManagerState", handle, c.c_void_p, c.POINTER(c.c_uint32))
     use_saved = bind("SetActiveDevice", handle, c.c_char_p)
@@ -168,6 +175,30 @@ def run(dll_path, work):
         thread.start()
         thread.join()
         assert wrong_thread == [3, 3]
+        snapshot, size = handle(1), c.c_uint32(99)
+        assert attached(manager, c.byref(snapshot), c.byref(size)) == 6
+        assert not snapshot.value and not size.value
+        for flags, expected in ((0, 6), (1, 6), (2, 1), (0xffffffff, 1)):
+            snapshot, size = handle(1), c.c_uint32(99)
+            assert query(manager, b"ABCD2345HJKL", b"snapshot", flags, c.byref(snapshot), c.byref(size)) == expected
+            assert not snapshot.value and not size.value
+        assert query(manager, None, b"x", 0, c.byref(snapshot), c.byref(size)) == 1
+        assert query(manager, b"ABCD2345HJKL", b"", 1, None, c.byref(size)) == 1
+        assert query(manager, b"ABCD2345HJKL", b"x", 1, c.byref(snapshot), None) == 1
+        assert query(manager, b"IO01AAAA2222", b"x", 0, c.byref(snapshot), c.byref(size)) == 1
+        assert green(manager, b"ABCD2345HJKL", b"snapshot", 0) == 1
+        assert green(manager, b"ABCD2345HJKL", b"snapshot", 1) == 6
+        assert green(manager, b"ABCD2345HJKL", b"snapshot", 2) == 6
+        assert green(manager, b"ABCD2345HJKL", b"snapshot", 3) == 1
+        assert product(None, c.byref(snapshot), c.byref(size)) == 1
+        assert not snapshot.value and not size.value
+        for sn in (b"FFFF-AAAA", b"123456789012", b"AAAA-2222-BBBI", b"0000000000000001", b"abcde2345678"):
+            session = handle(1)
+            assert by_sn(manager, sn, b"snapshot", 1, None, None, None, c.byref(session)) == 1
+            assert not session.value
+        for sn in (b"ABCD-2345-HJKL", b"ABCD2345HJKL"):
+            assert by_sn(manager, sn, b"snapshot", 1, None, None, None, c.byref(session)) == 6
+            assert not session.value
         devices = read(list_saved, manager)
         snapshot, size = handle(), c.c_uint32()
         assert list_saved_alloc(manager, c.byref(snapshot), c.byref(size)) == 0

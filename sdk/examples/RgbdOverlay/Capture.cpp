@@ -20,7 +20,8 @@ const uchar *row(const CxwlDepthImage &image, unsigned y)
 }
 }
 
-Capture::Capture(const Calibration &calibration) : calibration_(calibration)
+Capture::Capture(const Calibration &calibration, const QByteArray &productSn)
+    : calibration_(calibration), productSn_(productSn)
 {
     clock_.start();
 }
@@ -33,7 +34,15 @@ void Capture::start()
     options.target = CXWL_DEPTH_TARGET_SAVED;
     options.policy = CXWL_DEPTH_CONNECT_SAVED_ONLY;
     try {
-        session_.emplace(options);
+        if (!productSn_.isEmpty()) {
+            manager_.emplace();
+            const auto devices = cxwl::attached_devices(manager_->get());
+            char token[33];
+            if (!sample_scan_id(devices.c_str(), token)) throw std::runtime_error("Missing scan ID");
+            session_.emplace(manager_->get(), productSn_.constData(), token, options.mode, nullptr, nullptr, nullptr);
+        } else {
+            session_.emplace(options);
+        }
         cxwl::check(CxwlDepth_SubscribeEx(session_->get(), receive, event, this), session_->get());
     } catch (const std::exception &e) {
         error_ = QString::fromUtf8(e.what());
@@ -50,6 +59,7 @@ void Capture::close()
         wait.exec();
     }
     session_.reset();
+    manager_.reset();
 }
 
 QString Capture::error() const

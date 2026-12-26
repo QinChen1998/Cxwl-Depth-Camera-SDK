@@ -144,6 +144,23 @@ template<class Handle> inline std::string json_snapshot(
 }
 inline std::string state(CxwlDepthSession *session) { return json_snapshot(session,CxwlDepth_GetStateAlloc); }
 inline std::string devices(CxwlDepthDeviceManager *manager) { return json_snapshot(manager,CxwlDepth_ListSavedDevicesAlloc); }
+inline std::string attached_devices(CxwlDepthDeviceManager *manager) { return json_snapshot(manager,CxwlDepth_ListAttachedDevicesAlloc); }
+inline std::string product_info(CxwlDepthSession *session) { return json_snapshot(session,CxwlDepth_GetProductInfoAlloc); }
+inline std::string query_firmware(CxwlDepthDeviceManager *manager,const char *sn,const char *scanId,uint32_t flags=0) {
+    require_abi();
+    char *raw=nullptr;
+    uint32_t count=0;
+    check(CxwlDepth_QueryFirmwareAlloc(manager,sn,scanId,flags,&raw,&count));
+    std::unique_ptr<char,decltype(&CxwlDepth_FreeJson)> owned(raw,&CxwlDepth_FreeJson);
+    if (!raw || !count || raw[count-1]!='\0') throw std::runtime_error("Invalid firmware snapshot");
+    std::string value(raw,count-1);
+    check(CxwlDepth_FreeJson(owned.release()));
+    return value;
+}
+inline void apply_dual_green(CxwlDepthDeviceManager *manager,const char *sn,const char *scanId,uint32_t operation) {
+    require_abi();
+    check(CxwlDepth_ApplyDualGreen(manager,sn,scanId,operation));
+}
 inline std::string manager_state(CxwlDepthDeviceManager *manager) { return json_snapshot(manager,CxwlDepth_GetDeviceManagerStateAlloc); }
 
 /* An owning handle. Keep the callbacks' context alive until close succeeds. Use and destroy on
@@ -165,6 +182,12 @@ public:
         require_abi();
         check(CxwlDepth_ConnectWithOptions(&options, frame, event, user, &handle_));
     }
+    Session(CxwlDepthDeviceManager *manager, const char *sn, const char *scanId, uint32_t mode,
+            CxwlDepthFrameCallback frame, CxwlDepthEventCallback event, void *user)
+    {
+        require_abi();
+        check(CxwlDepth_ConnectByProductSn(manager,sn,scanId,mode,frame,event,user,&handle_));
+    }
     Session(const Session &) = delete;
     Session &operator=(const Session &) = delete;
     Session(Session &&) = delete;
@@ -180,6 +203,22 @@ public:
         }
     }
     CxwlDepthSession *get() const noexcept { return handle_; }
+    CxwlDepthMotionCapabilities motion_capabilities() const {
+        auto v = initialized<CxwlDepthMotionCapabilities>();
+        check(CxwlDepth_GetMotionCapabilities(handle_, &v), handle_); return v;
+    }
+    void set_motion(uint32_t profile, uint32_t queue_batches = 0) {
+        auto v = initialized<CxwlDepthMotionOptions>();
+        v.profile = profile; v.queue_batches = queue_batches;
+        check(CxwlDepth_SetMotionOptions(handle_, &v), handle_);
+    }
+    void subscribe_imu(CxwlDepthImuCallback callback, void *user = nullptr) {
+        check(CxwlDepth_SubscribeImu(handle_, callback, user), handle_);
+    }
+    CxwlDepthMotionStatus motion_status() const {
+        auto v = initialized<CxwlDepthMotionStatus>();
+        check(CxwlDepth_GetMotionStatus(handle_, &v), handle_); return v;
+    }
     bool try_close() {
         if (!handle_) return true;
         const auto result = CxwlDepth_Close(handle_);

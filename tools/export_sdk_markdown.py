@@ -140,7 +140,7 @@ def generate(xml, output, root, platform="Windows x64", edition=None):
 
     for heading, file in [('最小采集示例', 'sdk/DepthSdkExample.c'), ('复制深度与测量质量', 'sdk/examples/DepthQuality.c')]:
         lines += ['', '## ' + heading, '', '包含目录为 `SDK/include` 和 `Example/common`，链接 CMake 目标 `CXWL::DepthSdk`。`sample_poll()` 每轮在所有者线程调用 `CxwlDepth_WaitForEvent`。', '', '```c', (root / file).read_text(encoding='utf-8').rstrip(), '```']
-    for page in ['terminology', 'data', 'registration', 'specifications', 'json', 'errors', 'examples', 'build', 'usb', 'rgb_lsc']:
+    for page in ['terminology', 'data', 'motion', 'registration', 'specifications', 'json', 'errors', 'examples', 'build', 'usb', 'rgb_lsc']:
         content = (root / f'docs/sdk/{page}.md').read_text(encoding='utf-8')
         # The combined manual nests each tutorial's sections under its page title.
         content = re.sub(r'^(#{2,5}) ', r'#\1 ', content, flags=re.M)

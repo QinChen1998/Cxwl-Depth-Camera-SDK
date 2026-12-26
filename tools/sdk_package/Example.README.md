@@ -15,6 +15,8 @@ New-Item -ItemType Directory -Path $out | Out-Null
 |---|---|---|
 | `CxwlDepthSelfTest.exe` | `[-v] [-Report <file.json>]` | 一行通过摘要。加 `-v` 打印每项检查，加 `-Report` 写入环境、DLL／ABI、导出和各项结果。无需相机。 [C 源码](c/SelfTest/SelfTest.c) |
 | `CxwlDepthPointCloud.exe` | `[-Out <已有目录>]` | `cloud.ply` 保存有效 XYZ 点（米），`depth.pgm` 保存径向深度（大端 16 位毫米，0 表示缺测）。省略 `-Out` 使用当前目录。需要已登记相机。 [C 源码](c/PointCloud/PointCloud.c) |
+| `CxwlDepthImu.exe` | `RUNTIME REGISTRY DEVICE_ID` | 使用绝对路径指定运行库目录和档案文件，传入已登记的设备 ID，输出六轴数据、采样率和缺口数。需要支持 IMU 的服务。 [C 源码](c/Imu/Imu.c) |
+| `CxwlDepthCppImu.exe` | `RUNTIME REGISTRY DEVICE_ID` | 用 C++17 包装类获取原始 IMU 批次，复制时间有效的样本。 [C++ 源码](cpp/Imu/Imu.cpp) |
 | `CxwlDepthQuickStart.exe` | `[board｜high] [--reconnect]` | 2304×1296 RGB8、48×32 米制径向深度和采集代次。默认普通模式。指定 `--reconnect` 后再做一次重连并等待两条流。 [C 源码](c/QuickStart/QuickStart.c) |
 | `CxwlDepthQuality.exe` | 无 | 能力、深度帧和同帧 SNR／有效位统计。 [C 源码](c/DepthQuality/DepthQuality.c) |
 | `CxwlDepthDeviceManagement.exe` | `list`、`scan`、`connect-usb`、`connect-saved ID`、`select ID`、`remove ID`、`repair ID`、`maintain ID`、`recover ID` | 默认列出登记设备。`connect-usb` 核验并登记 USB 相机。`connect-saved ID` 采集指定设备，两路就绪后打印 ID 并断开。`select ID` 设置后续默认设备。 [C 源码](c/DeviceManagement/DeviceManagement.c) |

@@ -3,6 +3,7 @@
 #ifndef CXWL_SAMPLE_SUPPORT_H
 #define CXWL_SAMPLE_SUPPORT_H
 #include <DepthSdk.h>
+#include "SampleJson.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -123,6 +124,25 @@ static int sample_close_manager(CxwlDepthDeviceManager **manager)
     if (r) { sample_failure(NULL, "CloseDeviceManager", r); return 0; }
     *manager = NULL;
     return 1;
+}
+/* Only an explicit product S/N uses CX3. Never try a saved camera after a failed scan.
+ * The caller owns the manager on this thread until the capture session has closed. */
+static inline CxwlDepthResult sample_connect(CxwlDepthDeviceManager **manager, const char *sn,
+    uint32_t mode, CxwlDepthFrameCallback frame, CxwlDepthEventCallback event, void *user,
+    CxwlDepthSession **session)
+{
+    if (!sn) return CxwlDepth_Connect(mode, frame, event, user, session);
+    if (!*sn) return CXWL_DEPTH_INVALID_ARGUMENT;
+    CxwlDepthResult r = CxwlDepth_OpenDeviceManager(NULL, NULL, NULL, manager);
+    if (r) return r;
+    char *snapshot = NULL, token[33];
+    uint32_t bytes = 0;
+    r = CxwlDepth_ListAttachedDevicesAlloc(*manager, &snapshot, &bytes);
+    if (r) return r;
+    const int scanned = sample_scan_id(snapshot, token);
+    CxwlDepth_FreeJson(snapshot);
+    if (!scanned) return CXWL_DEPTH_DEVICE_NOT_FOUND;
+    return CxwlDepth_ConnectByProductSn(*manager, sn, token, mode, frame, event, user, session);
 }
 static int sample_poll_status(CxwlDepthSession *session, CxwlDepthSessionStatus *status)
 {

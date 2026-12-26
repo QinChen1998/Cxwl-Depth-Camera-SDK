@@ -30,9 +30,13 @@ static void CXWL_DEPTH_CALL receive(void *user, const CxwlDepthFrameEx *packet)
     }
     sample->sequence = packet->frame.sequence; sample->received = 1;
 }
-int main(void)
+int main(int argc, char **argv)
 {
+    const char *sn = NULL;
+    if (argc == 3 && !strcmp(argv[1], "--sn") && *argv[2]) sn = argv[2];
+    else if (argc != 1) { fputs("CxwlDepthQuality [--sn SN]\n", stderr); return 2; }
     sample_console();
+    CxwlDepthDeviceManager *manager = NULL;
     CxwlDepthSession *session = NULL;
     CxwlDepthCapabilities caps = {0}; caps.size = sizeof(caps);
     Sample sample = {0};
@@ -46,7 +50,7 @@ int main(void)
     sample.metres = (float *)calloc(count, sizeof(float));
     sample.snr = (unsigned char *)malloc(count); sample.valid = (unsigned char *)malloc(count);
     if (!sample.metres || !sample.snr || !sample.valid) goto cleanup;
-    r = CxwlDepth_Connect(CXWL_DEPTH_BOARD, NULL, NULL, NULL, &session);
+    r = sample_connect(&manager, sn, CXWL_DEPTH_BOARD, NULL, NULL, NULL, &session);
     if (r) { sample_failure(NULL, "Connect", r); goto cleanup; }
     r = CxwlDepth_SubscribeEx(session, receive, NULL, &sample);
     if (r) { sample_failure(session, "SubscribeEx", r); goto cleanup; }
@@ -71,7 +75,7 @@ int main(void)
         else sample_depth_help();
     } else fputs("质量帧超时或布局不匹配 / No quality frame before timeout, or image layout mismatch.\n", stderr);
 cleanup:
-    if (!sample_disconnect(&session)) success = 0;
+    if (!sample_disconnect(&session) || !sample_close_manager(&manager)) success = 0;
     free(sample.metres); free(sample.snr); free(sample.valid);
     return success ? 0 : 1;
 }

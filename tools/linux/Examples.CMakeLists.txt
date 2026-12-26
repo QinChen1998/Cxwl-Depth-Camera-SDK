@@ -24,6 +24,8 @@ cxwl_example(CxwlDepthQuickStart c/DepthSdkExample.c)
 cxwl_example(CxwlDepthCppQuickStart cpp/CppQuickStart.cpp)
 cxwl_example(CxwlDepthThreadedCapture cpp/ThreadedCapture.cpp Threads::Threads)
 cxwl_example(CxwlDepthQuality c/DepthQuality.c)
+cxwl_example(CxwlDepthImu c/Imu.c)
+cxwl_example(CxwlDepthCppImu cpp/Imu.cpp)
 cxwl_example(CxwlDepthPointCloud c/PointCloud.c m)
 cxwl_example(CxwlDepthDeviceManagement c/DeviceManagement.c)
 

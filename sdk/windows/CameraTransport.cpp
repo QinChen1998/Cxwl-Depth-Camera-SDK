@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "CameraTransport.h"
+#include "ProductIdentity.h"
 #include "../../tools/rv_capture/Contract.h"
 namespace DeviceService {
 namespace Transport {
@@ -104,9 +105,9 @@ QByteArray take(QTcpSocket &s,int count,QDeadlineTimer &deadline) {
     }
     return bytes;
 }
-Channel openChannel(const Endpoint &e,const QString &instance,const QString &boot) {
+static std::unique_ptr<QSslSocket> openUsb(const Endpoint &e,quint16 port,QDeadlineTimer &deadline) {
     require(qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")!="1",QStringLiteral("离线测试禁止连接相机"));
-    auto socket=std::make_unique<QTcpSocket>();
+    auto socket=std::make_unique<QSslSocket>();
     socket->setProxy(QNetworkProxy::NoProxy);
     bool bound=socket->bind(e.local);
 #ifdef _WIN32
@@ -115,40 +116,112 @@ Channel openChannel(const Endpoint &e,const QString &instance,const QString &boo
         bound=socket->bind(e.local);
 #endif
     require(bound,QStringLiteral("无法绑定已核验的 USB 网卡"));
+#ifdef CX101_TRANSPORT_TEST
+    require(e.local.isLoopback() && e.remote.isLoopback(),QStringLiteral("Loopback test only"));
+    const int mapped=qEnvironmentVariableIntValue(port==8943?"CX101_TEST_PORT":"CX101_TEST_INSPECT_PORT");
+    require(mapped>0 && mapped<65536,QStringLiteral("Missing loopback port"));
+    socket->connectToHost(e.remote,quint16(mapped));
+#else
     bindInterface(*socket,e);
-    socket->connectToHost(e.remote,8943);
+    socket->connectToHost(e.remote,port);
+#endif
     const auto incompatible=QStringLiteral("相机 USB 直连接口未就绪。请检查数据线及 SDK 与固件的配套版本。");
+    require(!deadline.hasExpired() && socket->waitForConnected(int(deadline.remainingTime())),incompatible+socket->errorString());
+    return socket;
+}
+
+// One explicit, read-only USB inspection. This API never transmits a login or a repair command.
+static QString inspectBuild(const Identity &id) {
+    const auto &e=id.endpoint;
+    const auto mismatch=QStringLiteral("镜像信息与当前 USB 相机不一致");
+    require(!id.active && !e.leaf.isEmpty() && id.product["model"]=="EMRGBD-105",mismatch);
+    QDeadlineTimer deadline(6500);
+    auto s=openUsb(e,8944,deadline);
+    auto line=[&](int limit) {
+        QByteArray result;
+        while(result.size()<limit && !deadline.hasExpired()) {
+            const auto c=take(*s,1,deadline);
+            if(c=="\n") return result;
+            require(c.size()==1 && c[0]>=32 && c[0]<=126,mismatch);
+            result+=c;
+        }
+        throw std::runtime_error("Invalid inspection line");
+    };
+    const auto hello=line(384).split(' ');
+    auto hex=[](const QByteArray &raw) {
+        return raw.size()==64 && QByteArray::fromHex(raw).toHex()==raw;
+    };
+    static const QRegularExpression buildName(QStringLiteral("\\A[A-Za-z0-9._-]{1,128}\\z"));
+    static const QRegularExpression ticks(QStringLiteral("\\A(?:0|[1-9][0-9]{0,11})\\z"));
+    require(hello.size()==7 && hello[0]=="EM105-1" && hello[1]==e.serial.toLatin1()
+            && hello[2]==id.boot.toLatin1() && ticks.match(QString::fromLatin1(hello[3])).hasMatch()
+            && hex(hello[4]) && hex(hello[5]) && buildName.match(QString::fromLatin1(hello[6])).hasMatch(),mismatch);
+    const auto der=line(3072);
+    const auto decoded=QByteArray::fromBase64(der,QByteArray::AbortOnBase64DecodingErrors);
+    require(!decoded.isEmpty() && decoded.toBase64()==der && sha(decoded)==hello[5],mismatch);
+    const QByteArray inspect=QByteArray("EM105-PORTABLE-1").leftJustified(74,' ');
+    require(s->write(inspect)==inspect.size() && !deadline.hasExpired()
+            && (s->bytesToWrite()==0 || s->waitForBytesWritten(int(deadline.remainingTime()))),mismatch);
+    require(take(*s,4,deadline)=="CX3\n",mismatch);
+    const auto peer=Product::handshake(*s,e,deadline);
+    for(auto k:{"certificate_sha256","public_sn","revision","model","part_no","key_id"})
+        require(peer[k]==id.product[k],mismatch);
+    const auto header=take(*s,4,deadline);
+    const auto size=qFromBigEndian<quint32>(header.constData());
+    require(size>0 && size<=512,mismatch);
+    const auto stamp=take(*s,int(size),deadline).split(' ');
+    require(stamp.size()==8 && stamp[0]=="EM105-PW1" && stamp[1]==hello[4] && stamp[2]==hello[1]
+            && stamp[3]==peer["public_sn"].toString().toLatin1() && stamp[4]==peer["revision"].toString().toLatin1()
+            && hex(stamp[5]) && stamp[6]==hello[6] && stamp[7]==hello[2],mismatch);
+    return QString::fromLatin1(stamp[6]);
+}
+
+Channel openChannel(const Endpoint &e,const QString &instance,const QString &boot) {
     QDeadlineTimer deadline(4500);
-    require(socket->waitForConnected(int(deadline.remainingTime())),incompatible+socket->errorString());
-    socket->setSocketOption(QAbstractSocket::LowDelayOption,1);
-    QByteArray preface;
-    try { preface=take(*socket,124,deadline); }
-    catch(const std::runtime_error &) { throw std::runtime_error(incompatible.toUtf8().constData()); }
+    auto socket=openUsb(e,8943,deadline);
+    const auto incompatible=QStringLiteral("相机 USB 直连接口未就绪。请检查数据线及 SDK 与固件的配套版本。");
+    QByteArray preface=take(*socket,4,deadline);
+    QJsonObject product;
+    Endpoint boundEndpoint=e;
+    if(preface=="CX3\n") {
+        product=Product::handshake(*socket,e,deadline);
+        boundEndpoint.leaf=product["certificate_sha256"].toString().toLatin1();
+        preface=take(*socket,124,deadline);
+        require(preface.startsWith("CX3 "),incompatible);
+    } else {
+        require(preface=="CX2 " && e.leaf.isEmpty(),incompatible);
+        preface+=take(*socket,120,deadline);
+    }
     static const QRegularExpression pattern(QStringLiteral(
-        "\\ACX2 ([0-9a-f]{16}) ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}) ([0-9a-f]{32}) [0-9a-f]{32}\\n\\z"));
+        "\\ACX[23] ([0-9a-f]{16}) ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}) ([0-9a-f]{32}) [0-9a-f]{32}\\n\\z"));
     const auto matched=pattern.match(QString::fromLatin1(preface));
     require(matched.hasMatch() && matched.captured(1)==e.serial,QStringLiteral("相机 USB 协议版本或序列号不匹配"));
     if(!instance.isEmpty() && matched.captured(3)!=instance)
         throw RegistrationError("设备实例与登记记录不匹配，请通过 USB 重新连接并登记");
     require(boot.isEmpty() || matched.captured(2)==boot,QStringLiteral("设备已重启，请重新连接"));
-    return {std::move(socket),e,matched.captured(2),matched.captured(3),preface};
+    return {std::move(socket),boundEndpoint,matched.captured(2),matched.captured(3),preface,product};
 }
 static QJsonObject exchangeOnce(Channel &channel,const QByteArray &op,const QByteArray &credential,const QList<QByteArray> &args,int ms) {
     auto &s=*channel.socket;
     const auto id=QUuid::createUuid().toString(QUuid::Id128).toLatin1();
     require(!credential.isEmpty() || op=="HELLO",QStringLiteral("请先通过设备管理登记这台相机"));
     QByteArray owner="-";
-    if(!credential.isEmpty()) {
+    const bool customer=!channel.endpoint.leaf.isEmpty();
+    if(customer) {
+        require(op!="PAIR" && ((credential.isEmpty() && op=="HELLO") || credential.size()==64),
+                QStringLiteral("请按整机号重新选择客户版相机"));
+        if(!credential.isEmpty()) owner=credential;
+    } else if(!credential.isEmpty()) {
         const auto publicKey=hostPublicKey(credential);
         owner=op=="PAIR"?publicKey.toHex():sha(publicKey);
     }
-    QByteArray request="CX2 "+id+' '+op+' '+channel.boot.toLatin1()+' '+owner;
+    QByteArray request=(customer?"CX3 ":"CX2 ")+id+' '+op+' '+channel.boot.toLatin1()+' '+owner;
     for(const auto &arg:args) {
         require(!arg.isEmpty() && std::all_of(arg.cbegin(),arg.cend(),[](unsigned char c){return c>32 && c<127;}),
                 QStringLiteral("无效的设备参数"));
         request+=' ';request+=arg;
     }
-    const auto proof=credential.isEmpty()?QByteArray("-"):signHostRequest(credential,channel.preface+request).toHex();
+    const auto proof=(customer||credential.isEmpty())?QByteArray("-"):signHostRequest(credential,channel.preface+request).toHex();
     request+=' ';request+=proof;request+='\n';
     require(request.size()<=768 && s.write(request)==request.size(),QStringLiteral("无法发送设备请求"));
     s.flush();
@@ -157,7 +230,7 @@ static QJsonObject exchangeOnce(Channel &channel,const QByteArray &op,const QByt
     auto length=qFromBigEndian<quint32>(header.constData());
     require(length>0 && length<=128*1024,QStringLiteral("无效的服务回执长度"));
     auto doc=QJsonDocument::fromJson(take(s,length,deadline)).object();
-    require(doc["v"]==2 && doc["id"].toString().toLatin1()==id && doc["serial"]==channel.endpoint.serial
+    require(doc["v"]==(customer?3:2) && doc["id"].toString().toLatin1()==id && doc["serial"]==channel.endpoint.serial
         && doc["boot"]==channel.boot && doc["instance"]==channel.instance && doc["body"].isObject(),
         QStringLiteral("设备服务回执身份不匹配"));
     return doc;
@@ -169,7 +242,10 @@ QJsonObject exchange(Channel &channel,const QByteArray &op,const QByteArray &cre
         const auto code=doc["code"].toString();
         const auto error=doc["body"].toObject()["error"].toString();
         // This response is sent before the board executes the request.
-        if (code!="busy" || error!="Another camera operation is in progress" || attempt==3) {
+        const bool preDispatch = channel.endpoint.leaf.isEmpty()
+            ? code=="busy" && error=="Another camera operation is in progress"
+            : code=="dispatch_busy";
+        if (!preDispatch || attempt==3) {
             require(code=="ok",code+": "+error);
             return doc;
         }
@@ -261,6 +337,12 @@ QJsonObject request(const Identity &i,const QByteArray &secret,const QByteArray 
 Identity verified(const RvDeviceProfile &device) {
     if(device.serviceInstance.isEmpty())throw RegistrationError("请通过 USB 连接以迁移旧版设备档案");
     auto i=inspect(device.serial);
+    const auto &p=device.attachedProduct;
+    require(p.isEmpty()==i.product.isEmpty(),QStringLiteral("固件版本已变化，请重新选机"));
+    if(!p.isEmpty()) {
+        for(auto key:{"certificate_sha256","public_sn","boot_id","usb_serial","adapter","if_index","config_sha256"})
+            require(i.product[key]==p[key],QStringLiteral("目标相机或参数已变化，请按整机号重新选择"));
+    }
     if(i.instance!=device.serviceInstance)
         throw RegistrationError("设备实例与登记记录不匹配，请通过 USB 重新连接并登记");
     return i;
@@ -274,7 +356,7 @@ void transferred(Transfer &t,const Identity &i,QDeadlineTimer &deadline) {
     const auto size=qFromBigEndian<quint32>(take(*t.socket,4,deadline).constData());
     require(size>0 && size<=16384,QStringLiteral("设备传输结果长度无效"));
     const auto j=QJsonDocument::fromJson(take(*t.socket,int(size),deadline)).object();
-    require(j["v"]==2 && j["id"].toString().toLatin1()==t.id && j["serial"]==i.endpoint.serial && j["boot"]==i.boot
+    require(j["v"]==(i.endpoint.leaf.isEmpty()?2:3) && j["id"].toString().toLatin1()==t.id && j["serial"]==i.endpoint.serial && j["boot"]==i.boot
             && j["instance"]==i.instance && j["code"]=="ok",
             QStringLiteral("设备传输未确认。")+j["body"].toObject()["error"].toString());
 }
@@ -294,6 +376,13 @@ QByteArray sha(const QByteArray &data){return QCryptographicHash::hash(data,QCry
 using namespace Transport;
 #ifdef _WIN32
 QList<Endpoint> attached() {
+#ifdef CX101_TRANSPORT_TEST
+    QList<Endpoint> simulated;
+    const auto values=qEnvironmentVariable("CX101_TEST_USB").split(',',Qt::SkipEmptyParts);
+    for(const auto &id:values)
+        simulated.append({id,QStringLiteral("loopback-test"),QHostAddress::LocalHost,QHostAddress::LocalHost,1});
+    return simulated;
+#endif
     const auto parents=usbParents();
     ULONG size=16384;
     std::vector<BYTE> bytes(size);
@@ -326,7 +415,13 @@ Identity inspect(const QString &selected) {
     if(!selected.isEmpty()) choices.erase(std::remove_if(choices.begin(),choices.end(),[&](auto &e){return e.serial!=selected;}),choices.end());
     require(choices.size()==1,choices.isEmpty()?QStringLiteral("没有找到目标 USB 相机。请检查数据线，并为相机 RNDIS 网卡配置 172.32 网段的主机地址。")
         :QStringLiteral("检测到多台相机，请指定已登记设备或单独接入待登记相机。"));
-    const auto e=choices.first();auto channel=openChannel(e);
+    return inspectEndpoint(choices.first());
+}
+QString inspectFirmwareBuild(const Identity &identity) {
+    return Transport::inspectBuild(identity);
+}
+Identity inspectEndpoint(const Endpoint &e) {
+    auto channel=openChannel(e);
     const auto result=exchange(channel,"HELLO",{},{});
     const auto body=result["body"].toObject();
     QList<int> modes;
@@ -336,6 +431,17 @@ Identity inspect(const QString &selected) {
     }
     require(!modes.isEmpty() && QRegularExpression("^[0-9a-f]{32}$").match(body["epoch"].toString()).hasMatch(),
             QStringLiteral("相机服务版本不兼容"));
-    return {e,channel.instance,channel.boot,body["epoch"].toString(),body["active"].toBool(),modes};
+    auto product=channel.product;
+    if(!product.isEmpty()) {
+        Product::confirm(product,body);
+        for(auto key:{"version","firmware","maintenance","dual_green","config_sha256","rgb_sha256","source"})
+            product[key]=body[key];
+        product["usb_serial"]=e.serial;
+        product["adapter"]=e.adapter;
+        product["if_index"]=qint64(e.index);
+        product["boot_id"]=channel.boot;
+        product["verified"]=true;
+    }
+    return {channel.endpoint,channel.instance,channel.boot,body["epoch"].toString(),body["active"].toBool(),modes,product,body["imu_protocol"].toInt()==1};
 }
 } // namespace DeviceService

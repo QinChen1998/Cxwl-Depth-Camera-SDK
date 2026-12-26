@@ -8,7 +8,8 @@
 
 | 入口 | 适合的场景 | 调用顺序 |
 |---|---|---|
-| `CxwlDepth_Connect` | 首次接入、运行 QuickStart 或快速确认深度和视频可用。SDK 按默认策略选择设备，按需完成 USB 登记并启动采集。 | `CxwlDepth_Connect` → 接收帧 → `CxwlDepth_Disconnect` |
+| `CxwlDepth_ConnectByProductSn` | 已签发且可离线核验的 CX101 客户相机。主机无需登记。 | 创建管理器 → `CxwlDepth_ListAttachedDevicesAlloc` → 核对整机号与扫描结果 → `CxwlDepth_ConnectByProductSn` → 读取 `CxwlDepth_GetProductInfoAlloc` 并接收帧 → `CxwlDepth_Disconnect` → 关闭管理器 |
+| `CxwlDepth_Connect` | CX2 首次接入、运行 QuickStart 或快速确认深度和视频可用。SDK 按默认策略选择设备，按需完成 USB 登记并启动采集。 | `CxwlDepth_Connect` → 接收帧 → `CxwlDepth_Disconnect` |
 | `CxwlDepth_ConnectWithOptions` | 应用已选中一台相机、要连接刚检查过的 USB 设备，或现场只允许连接已登记设备。应用明确指定目标和准备策略，SDK 负责连接并启动。 | 填写 `CxwlDepthConnectOptions` → `CxwlDepth_ConnectWithOptions` → 接收帧 → `CxwlDepth_Disconnect` |
 | `CxwlDepth_Open` | 应用需要在采集前配置会话，并自行控制启动时机。例如产线检测软件先选相机和档位，等操作员点击「开始检测」再启动。 | `CxwlDepth_Open` → `CxwlDepth_Subscribe` 或 `CxwlDepth_SubscribeEx` → 按需选择设备及档位 → `CxwlDepth_Start` → 接收帧 → `CxwlDepth_Close` |
 
