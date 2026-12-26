@@ -94,6 +94,9 @@ def run_extensions(dll_path, work):
     assert connect(c.byref(co), None, None, None, c.byref(session)) == 1 and not session.value
     co.target, co.policy = 0, 0
     assert connect(c.byref(co), None, None, None, c.byref(session)) == 6 and not session.value
+    assert logger(2, log, handle(17)) == 0
+    assert close(None) == 1 and logs[-1][1] == 1 and b'CxwlDepth_Close:' in logs[-1][2]
+    assert logger(3, log, handle(17)) == 0
     assert open_sdk(None, c.byref(session)) == 1
     assert error(c.byref(e)) == 0 and e.function == b'CxwlDepth_Open'
     registry = work / 'extensions-devices.json'
@@ -101,6 +104,59 @@ def run_extensions(dll_path, work):
     paths = Options(c.sizeof(Options), 3, str(dll_path.parent).encode(), str(registry).encode())
     assert open_sdk(c.byref(paths), c.byref(session)) == 0
     try:
+        # IMU extensions must remain optional and respect the session's owner
+        # even on a registered fixture with all network access disabled.
+        motion_status = bind('GetMotionStatus', handle, handle)
+        motion_caps = bind('GetMotionCapabilities', handle, handle)
+        set_motion = bind('SetMotionOptions', handle, handle)
+        subscribe_imu = bind('SubscribeImu', handle, handle, handle)
+        raw_status = (c.c_uint32 * 28)(112)
+        raw_caps = (c.c_uint32 * 14)(56)
+        motion = (c.c_uint32 * 4)(16, 0, 0, 0)
+        assert motion_status(session, None) == 1 and motion_caps(session, None) == 1
+        assert motion_status(session, raw_status) == 0 and list(raw_status) == [112] + [0] * 27
+        raw_status[0] = raw_caps[0] = 4
+        assert motion_status(session, raw_status) == 5 and motion_caps(session, raw_caps) == 5
+        raw_status[0], raw_caps[0] = 112, 56
+        assert motion_caps(session, raw_caps) == 6
+        assert set_motion(session, None) == 1 and set_motion(session, motion) == 0
+        for bad in ((4, 0, 0, 0), (16, 2, 0, 0), (16, 1, 257, 0), (16, 0, 0, 1)):
+            assert set_motion(session, (c.c_uint32 * 4)(*bad)) == 1
+        motion[1] = 1
+        assert set_motion(session, motion) == 6 and motion_status(session, raw_status) == 0
+        assert not raw_status[1] and subscribe_imu(session, None, None) == 0
+        foreign = []
+        worker = threading.Thread(target=lambda: foreign.extend([
+            motion_status(session, raw_status), motion_caps(session, raw_caps),
+            set_motion(session, motion), subscribe_imu(session, None, None)]))
+        worker.start()
+        worker.join()
+        assert foreign == [3, 3, 3, 3]
+        print("PASS IMU layout, defaults, invalid sizes, offline guard and owner thread")
+        profile = bind('GetDeviceCapabilities', handle, handle)
+        streams = bind('ConfigureStreams', handle, handle)
+        set_mount = bind('SetTofMount', handle, c.c_uint32, c.c_int32)
+        info = (c.c_uint32 * 9)(4)
+        request = (c.c_uint32 * 5)(20, 1, 0, 0, 0)
+        assert profile(session, None) == 1 and profile(session, info) == 5
+        info[0] = c.sizeof(info)
+        assert profile(session, info) == 6 and list(info) == [36] + [0] * 8
+        assert streams(session, None) == 1 and streams(session, request) == 6
+        for i, value, expected in ((0, 16, 1), (1, 0, 1), (1, 7, 1), (2, 1, 6), (3, 2, 1), (4, 257, 1)):
+            invalid = (c.c_uint32 * 5)(*request)
+            invalid[i] = value
+            assert streams(session, invalid) == expected
+        assert all(set_mount(session, 0, value) == 1 for value in (-90, 45, 180, 270))
+        assert all(set_mount(session, 0, value) == 6 for value in (-1, 0, 90))
+        assert set_mount(session, 1, 90) == 6
+        foreign = []
+        worker = threading.Thread(target=lambda: foreign.extend([
+            profile(session, info), streams(session, request), set_mount(session, 0, 90)]))
+        worker.start()
+        worker.join()
+        assert foreign == [3, 3, 3]
+        assert not Path(str(registry) + '.mounts').exists()
+        print("PASS device capabilities, stream selection, ToF angle validation and offline ownership")
         st = Status(size=c.sizeof(Status))
         assert state(session, c.byref(st)) == 0 and st.state == 0 and st.device == b'fixture-1'
         assert logger(3, log, handle(19)) == 0

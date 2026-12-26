@@ -74,6 +74,8 @@ int main(int argc, char **argv) {
         paths.device_store_utf8 = argv[1];
         {
             cxwl::Manager manager(&paths);
+            try { cxwl::Session invalid(manager.get(), "not-a-device"); return 1; }
+            catch (const cxwl::Error &error) { assert(error.code == CXWL_DEPTH_DEVICE_NOT_FOUND); }
             auto malformed = +[](CxwlDepthDeviceManager *, char **out, uint32_t *count) -> CxwlDepthResult {
                 *out = nullptr; *count = 0; return CXWL_DEPTH_OK;
             };
@@ -92,6 +94,14 @@ int main(int argc, char **argv) {
         {
             cxwl::Session session(paths);
             assert(!session.wait(0));
+            try { session.set_tof_mount(45); return 1; }
+            catch (const cxwl::Error &error) { assert(error.code == CXWL_DEPTH_INVALID_ARGUMENT); }
+            try { session.configure_streams(CXWL_DEPTH_BOARD, CXWL_MOTION_OFF, 1); return 1; }
+            catch (const cxwl::Error &error) { assert(error.code == CXWL_DEPTH_UNAVAILABLE); }
+            try { session.device_capabilities(); return 1; }
+            catch (const cxwl::Error &error) {
+                assert(error.code == CXWL_DEPTH_DEVICE_NOT_FOUND || error.code == CXWL_DEPTH_UNAVAILABLE);
+            }
             assert(cxwl::state(session.get()).find("connection_state") != std::string::npos);
             try { cxwl::check(CxwlDepth_SetMode(session.get(), 0), session.get()); return 1; }
             catch (const cxwl::Error &error) {

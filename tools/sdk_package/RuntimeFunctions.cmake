@@ -30,6 +30,7 @@ function(cxwl_deploy_runtime target)
   add_custom_command(TARGET ${target} POST_BUILD
     COMMAND "${CMAKE_COMMAND}" "-DSOURCE=${CxwlDepthSdk_RUNTIME_DIR}"
       "-DDESTINATION=${destination}" "-DPROFILE=${CXWL_PROFILE}"
+      "-DLOCK_PARENT=${CMAKE_BINARY_DIR}/CMakeFiles"
       -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/DeployRuntime.cmake"
     VERBATIM)
 endfunction()

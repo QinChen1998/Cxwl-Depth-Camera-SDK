@@ -21,21 +21,19 @@ RvTofFrame nativeMeasurement(const QByteArray& bytes,const QJsonObject& packet,c
     return frame;
 }
 
-QThreadPool *liveDecodePool(){
-    static QThreadPool pool;
-    static const bool configured = [] {
-        pool.setObjectName("rvLiveDecodePool");
-        pool.setMaxThreadCount(1);
-        return true;
-    }();
-    (void)configured;
-    return &pool;
+// Stop the default decoder while the owning stream and its Qt runtime are
+// still alive. A process-static pool can outlive the host application on Windows.
+QThreadPool *liveDecodePool(QObject *owner){
+    auto *pool=new QThreadPool(owner);
+    pool->setObjectName("rvLiveDecodePool");
+    pool->setMaxThreadCount(1);
+    return pool;
 }
 }
 RvDtofBoardStream::RvDtofBoardStream(const QJsonObject& receipt,
     QObject* parent,const QString& host,quint16 port,QThreadPool* pool)
     :QObject(parent),expected([&]{auto value=receipt;value["protocol"]=RvCaptureContract::PairedProtocol;return value;}()),
-     decoder(std::make_shared<Decoder>()),decodePool(pool?pool:liveDecodePool()){
+     decoder(std::make_shared<Decoder>()),decodePool(pool?pool:liveDecodePool(this)){
     socket.setProxy(QNetworkProxy::NoProxy);socket.setReadBufferSize(NativePacketLimit);
     poll.setInterval(20);timeout.setSingleShot(true);progress.start();
     connect(&poll,&QTimer::timeout,this,[this]{ask();});

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 QT = ("libQt6Core.so.6", "libQt6Gui.so.6", "libQt6Network.so.6", "libQt6Concurrent.so.6", "libQt6DBus.so.6")
 FFMPEG = ("libavcodec.so.61", "libavformat.so.61", "libavutil.so.59", "libswscale.so.8", "libswresample.so.5")
 EXAMPLES = ("SelfTest.c", "DepthQuality.c", "PointCloud.c", "DeviceManagement.c", "CppQuickStart.cpp",
-            "ThreadedCapture.cpp", "ExpectedExports.h", "SampleJson.h", "SampleSupport.h")
+            "ThreadedCapture.cpp", "Imu.c", "Imu.cpp", "ExpectedExports.h", "SampleJson.h", "SampleSupport.h")
 
 
 def install_dependencies(sdk, deps):

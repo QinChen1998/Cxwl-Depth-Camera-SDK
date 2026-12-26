@@ -299,8 +299,8 @@ int runPortSmokeTests(SensorMainWindow &window,const QString &path)
             }
             if (view && view && points && geometry && mode) {
                 auto *scene = view;
-                check("POINT_CLOUD_ANGLE_DEFAULT_CLOCKWISE_90", angle && angle->text() == QStringLiteral("输入角度（90°）")
-                    && scene->property("inputAngleDegrees").toInt() == 90);
+                check("POINT_CLOUD_ANGLE_DEFAULT_NATIVE", angle && angle->text() == QStringLiteral("输入角度（0°）")
+                    && scene->property("inputAngleDegrees").toInt() == 0);
                 QByteArray depth(48 * 32 * 4, '\0');
                 for (int i = 0; i < 48 * 32 - 1; ++i) qToLittleEndian<quint32>(0x3f800000, depth.data() + i * 4);
                 const QString capture(32, 'a');
@@ -313,7 +313,7 @@ int runPortSmokeTests(SensorMainWindow &window,const QString &path)
                     metadata["candidate_mode"] = scheme == ordinary ? 24 : 25;
                     mode->setCurrentIndex(0);
                     submitDepth(depth, metadata);
-                    const QVector3D corner = QVector3D(500.f, 2000.f / 3.f, -1000.f);
+                    const QVector3D corner = QVector3D(-2000.f / 3.f, 500.f, -1000.f);
                     constexpr int opticalAxis = 16 * 48 + 24;
                     check("POINT_CLOUD_BOARD_XYZ_DISPLAY_" + scheme, points->pointCount() == 1535
                         && (points->pointPosition(0) - corner).length() < .01f
@@ -402,6 +402,17 @@ int runPortSmokeTests(SensorMainWindow &window,const QString &path)
                         && QSettings().value("pointCloud/inputAngleDegrees").toInt() == 137);
                 }
                 check("POINT_CLOUD_RASTER_FRAMEBUFFER", !view->grabFramebuffer().isNull());
+                const CxwlDepthPoint probe{.1f, .2f, 1.f};
+                const QByteArray probeBytes(reinterpret_cast<const char *>(&probe), sizeof(probe));
+                const auto mountPreview = [&](int degrees, const QVector3D &expected) {
+                    session->pointCloudFrameReady(probeBytes, {{"width",1},{"height",1},
+                        {"viewer_device_id","cloudA"},{"tof_mount_degrees",degrees}});
+                    return points->pointCount() == 1 && (points->pointPosition(0) - expected).length() < .01f;
+                };
+                check("POINT_CLOUD_MOUNT_90", mountPreview(90, {-200.f,-100.f,-1000.f}));
+                check("POINT_CLOUD_MOUNT_0", mountPreview(0, {100.f,-200.f,-1000.f}));
+                check("POINT_CLOUD_UNKNOWN_NATIVE", mountPreview(-1, {100.f,-200.f,-1000.f}));
+                submitDepth(depth, metadata);
                 view->setProperty("orbitYaw", 32.0);
                 cloudDock->setFloating(true);
                 settle(140);
@@ -694,13 +705,16 @@ int runPortSmokeTests(SensorMainWindow &window,const QString &path)
         auto *native=static_cast<RvDepthView*>(window.depth()->findChild<QWidget*>("rvNativeDepthCanvas"));
         const auto priorScheme=session->currentImagingScheme();
         const auto priorGlobal=window.depth()->displayRotationDegrees();
-        check("NATIVE_ANGLE_DEFAULT_90",angleButton&&native&&!angleButton->isHidden()
-            &&window.depth()->nativeTofRotationDegrees()==90&&native->nativeDisplayRotationDegrees()==90);
+        check("NATIVE_ANGLE_DEFAULT_NEUTRAL",angleButton&&native&&!angleButton->isHidden()
+            &&window.depth()->nativeTofRotationDegrees()==0&&native->nativeDisplayRotationDegrees()==0);
         session->selectImagingScheme("board_native_tof48");settle(20);
         check("NATIVE_ANGLE_VISIBLE_FOR_ORDINARY",angleButton&&!angleButton->isHidden());
         QByteArray raw(48*32*4,0);
         for(int i=0;i<48*32;++i){float value=.2f+.001f*i;quint32 bits;std::memcpy(&bits,&value,4);qToLittleEndian(bits,raw.data()+4*i);}
-        window.depth()->acceptRvDepth(raw,{{"width",48},{"height",32},{"depth_unit","sensor_radial_m_float32"},{"frame_id",123},{"generation",456}});
+        QJsonObject rotated{{"width",48},{"height",32},{"depth_unit","sensor_radial_m_float32"},
+            {"viewer_device_id","rotated"},{"tof_mount_degrees",90},{"frame_id",123},{"generation",456}};
+        window.depth()->acceptRvDepth(raw,rotated);
+        check("NATIVE_ANGLE_FROM_MOUNT", native->nativeDisplayRotationDegrees()==90 && native->nativeMirrorEnabled());
         settle(80);
         const auto frozen=window.depth()->snapshot();
         const auto chooseAngle=[&](int degrees,bool accept){
@@ -743,14 +757,17 @@ int runPortSmokeTests(SensorMainWindow &window,const QString &path)
         chooseAngle(137,true);
         session->selectImagingScheme("board_native_tof48_high_accuracy");settle(20);
         check("NATIVE_ANGLE_SHARED_BY_BOTH_MODES",!angleButton->isHidden()&&native->nativeDisplayRotationDegrees()==137);
-        {DepthMapWidget reopened;check("NATIVE_ANGLE_SAVED_ON_REOPEN",reopened.nativeTofRotationDegrees()==137
-            &&QSettings().value("depth/nativeTofRotationDegrees").toInt()==137);}
+        {DepthMapWidget reopened;reopened.acceptRvDepth(raw,rotated);
+            check("NATIVE_ANGLE_SAVED_ON_REOPEN",reopened.nativeTofRotationDegrees()==137
+                &&QSettings().value("depth/nativeTofRotationDegreesByDevice/rotated/90").toInt()==137
+                &&QSettings().value("depth/nativeTofRotationDegrees").toInt()==0);}
         chooseAngle(90,true);
         const auto *cloudAngleButton = window.findChild<QPushButton *>("rvPointCloudAngle");
         check("DEPTH_ANGLE_LEAVES_POINT_CLOUD_ANGLE", cloudAngleButton
             && cloudAngleButton->text() == QStringLiteral("输入角度（137°）")
             && QSettings().value("pointCloud/inputAngleDegrees").toInt() == 137);
-        window.depth()->acceptRvDepth(raw,{{"width",48},{"height",32},{"depth_unit","sensor_radial_m_float32"},{"frame_id",124},{"generation",457}});
+        rotated["frame_id"]=124;rotated["generation"]=457;
+        window.depth()->acceptRvDepth(raw,rotated);
         geometry=true;readout=true;
         for(int global:{0,90,180,270}){window.depth()->setDisplayRotationDegrees(global);checkMirroredView();}
         window.depth()->setDisplayRotationDegrees(priorGlobal);
@@ -759,6 +776,31 @@ int runPortSmokeTests(SensorMainWindow &window,const QString &path)
             &&highSnapshot.metresFloat32LE==raw&&highSnapshot.depthImage==frozen.depthImage
             &&highSnapshot.metadata["native_tof_display_mirror_horizontal"]==true);
         settle(80);window.depth()->grab().save(path+".native-tof-angle.png");
+        const auto showMounted = [&](const char *id, int degrees) {
+            window.depth()->acceptRvDepth(raw, {{"width",48},{"height",32},{"depth_unit","sensor_radial_m_float32"},
+                {"frame_id",125},{"generation",458},{"viewer_device_id",QLatin1String(id)},{"tof_mount_degrees",degrees}});
+            return window.depth()->snapshot();
+        };
+        auto mounted = showMounted("profileA", 0);
+        check("TOF_ZERO_NATIVE_AND_SOURCE_INTACT", native->nativeDisplayRotationDegrees()==0
+            && mounted.metresFloat32LE==raw && mounted.metadata["tof_mount_degrees"]==0);
+        check("TOF_LOCAL_PREVIEW_OVERRIDE", chooseAngle(137,true)
+            && window.depth()->snapshot().metadata["tof_mount_degrees"]==0);
+        mounted=showMounted("profileB", 0);
+        check("TOF_PREVIEW_PER_DEVICE", native->nativeDisplayRotationDegrees()==0);
+        mounted=showMounted("profileA",90);
+        check("TOF_90_DEGREES", native->nativeDisplayRotationDegrees()==90 && mounted.metresFloat32LE==raw);
+        mounted=showMounted("profileA",CXWL_TOF_MOUNT_UNKNOWN);
+        check("TOF_UNKNOWN_IS_NATIVE", native->nativeDisplayRotationDegrees()==0
+            && mounted.metadata["native_tof_display_mirror_horizontal"]==false && mounted.metresFloat32LE==raw);
+        mounted=showMounted("profileA",0);
+        check("TOF_PREVIEW_PER_MOUNT", native->nativeDisplayRotationDegrees()==137
+            && mounted.metadata["native_tof_display_mirror_horizontal"]==true
+            && mounted.metadata["tof_mount_degrees"]==0);
+        rotated.remove("tof_mount_degrees");
+        window.depth()->acceptRvDepth(raw,rotated);
+        check("TOF_LEGACY_MISSING_MOUNT_IS_NATIVE", native->nativeDisplayRotationDegrees()==0
+            && !native->nativeMirrorEnabled());
         window.depth()->clearRvDepth(QString());session->selectImagingScheme(priorScheme);
     }
     auto *minimum=window.findChild<QDoubleSpinBox *>("rvColorMinimum");

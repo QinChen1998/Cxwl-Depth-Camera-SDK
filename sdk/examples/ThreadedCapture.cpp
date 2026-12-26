@@ -30,20 +30,24 @@ static void CXWL_DEPTH_CALL receive(void *user,const CxwlDepthFrame *frame) {
         shared.stop=true; shared.changed.notify_one();
     } catch(...) { shared.stop=true; }
 }
-int main() {
+int main(int argc, char **argv) {
+    const char *sn=nullptr;
+    if(argc==3 && !strcmp(argv[1],"--sn") && *argv[2]) sn=argv[2];
+    else if(argc!=1) { std::cerr<<"CxwlDepthThreadedCapture [--sn SN]\n"; return 2; }
     sample_console();
     Shared shared;
     std::thread worker([&] {
+        CxwlDepthDeviceManager *manager=nullptr;
         CxwlDepthSession *session=nullptr;
         if(!sample_logging()) { std::lock_guard<std::mutex> lock(shared.mutex); shared.error="日志初始化失败 / Logger setup failed"; }
         else {
-            auto r=CxwlDepth_Connect(CXWL_DEPTH_BOARD,receive,nullptr,&shared,&session);
+            auto r=sample_connect(&manager,sn,CXWL_DEPTH_BOARD,receive,nullptr,&shared,&session);
             if(r) { sample_failure(nullptr,"Connect",r); std::lock_guard<std::mutex> lock(shared.mutex); shared.error="连接失败 / Connect failed"; }
             else {
                 const auto deadline=sample_deadline(SAMPLE_CAPTURE_TIMEOUT_MS);
                 while(!shared.stop && sample_now_ms()<deadline) if(!sample_poll(session)) break;
             }
-            if(!sample_disconnect(&session)) { std::lock_guard<std::mutex> lock(shared.mutex); shared.error="关闭失败 / Shutdown failed"; }
+            if(!sample_disconnect(&session) || !sample_close_manager(&manager)) { std::lock_guard<std::mutex> lock(shared.mutex); shared.error="关闭失败 / Shutdown failed"; }
         }
         {std::lock_guard<std::mutex> lock(shared.mutex); shared.done=true;}
         shared.changed.notify_one();

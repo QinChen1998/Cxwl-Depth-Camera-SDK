@@ -1,4 +1,5 @@
 #include "DeviceService.h"
+#include "../TofMountStore.h"
 #include "../../sensors/RvTunerProtocol.h"
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDir>
@@ -23,6 +24,8 @@
 #include <vector>
 
 #include "CameraTransport.h"
+#include "ProductIdentity.h"
+#include "CustomerCalibration.h"
 namespace DeviceService {
 using namespace Transport;
 namespace {
@@ -50,32 +53,48 @@ RvDeviceProfile profile(const Identity &i,const QVector<RvDeviceProfile> &known)
         if(p.serial!=result.serial) continue;
         result=p;break;
     }
+    result.attachedProduct=i.product;
+    if(!i.product.isEmpty()) result.name=i.product["public_sn"].toString();
     result.publicKey.clear();
     result.servicePin.clear();
     result.serviceInstance=i.instance;result.host=i.endpoint.remote.toString();result.validate();
     return result;
 }
 void enroll(const Identity &i) {
+    require(i.product.isEmpty(),QStringLiteral("客户版相机请使用整机号接口"));
     auto secret=credential(i,true);
     require(request(i,secret,"PAIR")["paired"]==true,QStringLiteral("设备登记回执无效"));
 }
 QString hostAuthorizationId(const Identity &i) {
+    require(i.product.isEmpty(),QStringLiteral("客户版相机无需主机登记"));
     return QString::fromLatin1(sha(hostPublicKey(credential(i,false))));
 }
-Capture start(const RvDeviceProfile &device,int mode,const QString &generation,const QString &expectedBoot) {
+Capture start(const RvDeviceProfile &device,int mode,const QString &generation,const QString &expectedBoot,
+              bool imu,const QString &store) {
     auto i=verified(device);
-    require(i.modes.contains(mode), QStringLiteral("相机服务未提供所选深度档位"));
+    require(DeviceProfiles::modeMask({mode}) & (imu ? i.capabilities.imu_modes : i.capabilities.depth_modes),
+            QStringLiteral("当前设备不支持所选档位与传感器组合"));
+    TofMountStore::resolve(i.capabilities,store,TofMountStore::binding(device.serial,device.identity()));
     require(expectedBoot.isEmpty() || i.boot==expectedBoot,QStringLiteral("设备已重启，请重新连接"));
-    auto secret=credential(i,false);
+    auto secret=Product::sessionKey(i);
     auto sync=qEnvironmentVariable("CXWL_DEPTH_RGB_TOF_SYNC","off").toLatin1();
-    auto response=request(i,secret,"START",{i.epoch.toLatin1(),generation.toLatin1(),QByteArray::number(mode),sync},55000);
+    require(!imu || sync=="off",QStringLiteral("独立 IMU 采集要求关闭相位同步"));
+    QList<QByteArray> args{i.epoch.toLatin1(),generation.toLatin1(),QByteArray::number(mode),sync};
+    if(imu)args.append("IMU1");
+    auto response=request(i,secret,imu?"START2":"START",args,imu?68000:55000);
     auto data=response["capture"].toObject();auto receipt=data["receipt"].toObject();
     auto calibration=data["calibration"].toObject();
     try {
+        require(!imu || response["imu_protocol"].toInt()==1,QStringLiteral("IMU 采集回执不匹配"));
         require(dtofBoardReceipt(receipt,mode,generation,"1,1") && receipt["boot_id"]==i.boot
              && RvCaptureCalibration::valid(calibration,generation,device.fov(),true)
              && QRegularExpression("^[0-9a-f]{32}$").match(response["grant"].toString()).hasMatch(),QStringLiteral("采集代次或 F6 标定回执不匹配"));
-    } catch(...) {request(i,secret,"STOP",{generation.toLatin1()},22000);throw;}
+    } catch (...) {
+        // Even an invalid START2 acknowledgement may have started the board.
+        // Verify release exactly as on an ordinary Stop before surfacing the error.
+        stop({i,secret,{},generation,{}});
+        throw;
+    }
     receipt["tof_calibration"]=calibration;
     receipt["rgb_tof_sync_mode"]=QString::fromLatin1(sync=="phase" && mode!=24?QByteArray("int"):sync);
     receipt["candidate_stream_recovery"]=QLatin1String(RvCaptureContract::CandidateRecoveryProtocol);
@@ -85,21 +104,29 @@ void stop(const Capture &c) {
     try {
         require(request(c.identity,c.credential,"STOP",{c.generation.toLatin1()},25000)["stopped"]==true,QStringLiteral("未收到设备停止回执"));
     } catch(const std::exception &) {
-        auto current=inspect(c.identity.endpoint.serial);
-        require(current.instance==c.identity.instance && (current.boot!=c.identity.boot || !current.active),QStringLiteral("本次采集的释放状态无法确认"));
+        try {
+            auto current=inspect(c.identity.endpoint.serial);
+            require(current.endpoint.leaf==c.identity.endpoint.leaf,QStringLiteral("停采时设备身份发生变化"));
+            require(current.instance==c.identity.instance && (current.boot!=c.identity.boot || !current.active),QStringLiteral("本次采集的释放状态无法确认"));
+        } catch (const std::exception &error) {
+            throw ReleaseError(error.what());
+        }
     }
 }
 void heartbeat(const Capture &c) {request(c.identity,c.credential,"PING",{c.generation.toLatin1()});}
 QJsonObject manage(const RvDeviceProfile &device,const QByteArray &op) {
     auto i=verified(device);
-    auto secret=credential(i,false);
+    if(op=="MEASURE" || op=="FACTORY") return Product::dualGreen(i,op);
+    auto secret=Product::sessionKey(i);
     require(op=="CHECK" || op=="MAINTAIN" || op=="REPAIR" || op=="RECOVER",QStringLiteral("未知的设备维护操作"));
     auto response=request(i,secret,op,{},90000);
-    if(op=="MAINTAIN")archive(i,secret,response);
+    if(op=="MAINTAIN" && i.product.isEmpty())archive(i,secret,response);
     return response;
 }
 QJsonObject tune(const RvDeviceProfile &device,const QString &action,const QJsonObject &args,std::shared_ptr<MediaPipe> &pipe) {
-    const auto i=verified(device);const auto secret=credential(i,false);
+    const auto i=verified(device);
+    require(i.product.isEmpty(),QStringLiteral("客户版不支持底层调参"));
+    const auto secret=credential(i,false);
     require(action=="inspect" || args["boot_id"]==i.boot,QStringLiteral("工程调参会话所属的设备已重启"));
     if(action=="inspect"){
         auto r=request(i,secret,"TINSPECT");

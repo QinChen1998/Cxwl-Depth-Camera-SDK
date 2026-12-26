@@ -134,6 +134,22 @@ CxwlDepthResult DepthSdkClient::selectDevice(const QString &id)
     return CxwlDepth_SetActiveDevice(m_manager, id.toUtf8().constData());
 }
 
+CxwlDepthResult DepthSdkClient::tofMount(const QString &id, CxwlDepthDeviceCapabilities &caps,
+                                        std::optional<int> degrees)
+{
+    if (!canManageDevices() || m_session) return CXWL_DEPTH_BUSY;
+    CxwlDepthSession *selected = nullptr;
+    auto result = CxwlDepth_OpenSelectedDevice(m_manager, id.toUtf8().constData(), nullptr, &selected);
+    if (result != CXWL_DEPTH_OK) return result;
+    // This temporary selection never starts a stream or modifies the active registry entry.
+    if (degrees) result = CxwlDepth_SetTofMount(selected, 0, *degrees);
+    caps = {};
+    caps.size = sizeof(caps);
+    if (result == CXWL_DEPTH_OK) result = CxwlDepth_GetDeviceCapabilities(selected, &caps);
+    const auto closed = CxwlDepth_Close(selected);
+    return result == CXWL_DEPTH_OK ? closed : result;
+}
+
 CxwlDepthResult DepthSdkClient::removeDevice(const QString &id)
 {
     return CxwlDepth_RemoveSavedDevice(m_manager, id.toUtf8().constData());
@@ -340,6 +356,7 @@ void CXWL_DEPTH_CALL DepthSdkClient::receiveFrame(void *user, const CxwlDepthFra
             ? QJsonDocument::fromJson(QByteArray(frame->metadata_json_utf8)).object() : QJsonObject{};
         client.m_depthMetadata["width"] = int(image.width);
         client.m_depthMetadata["height"] = int(image.height);
+        client.m_depthMetadata["viewer_device_id"] = QString::fromUtf8(frame->device_id_utf8);
     } else if (frame->stream == CXWL_DEPTH_STREAM_VIDEO && image.pixel_format == CXWL_DEPTH_PIXEL_RGB8
                && validImage(image, 3) && image.width <= INT_MAX && image.height <= INT_MAX) {
         // QImage::copy expects every scanline, including its padding, to be accessible.

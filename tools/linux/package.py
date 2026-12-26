@@ -5,6 +5,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import sys
 import subprocess
 import tarfile
 import tempfile
@@ -13,6 +14,8 @@ from runtime import ARCHITECTURES, check_exports, sha256, standard_hash
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+import customer_sdk
 MODES = ("board", "high", "8x8", "8x8-high", "16x16", "16x16-high")
 OFFLINE_CHECKS = {"elf-architecture-exports-dependencies", "packaged-selftest", "public-abi", "json-contract",
                   "rgbd-projection", "rgbd-off-axis", "rgbd-behind-sensor",
@@ -42,8 +45,10 @@ def check_acceptance(stage, arch, offline, live, samples, product):
         if observed != (version, abi, machine, library, runtime):
             raise ValueError("Acceptance does not match this architecture and these runtime bytes")
     examples = {path.name: sha256(path) for path in sorted((stage / "Example/bin").iterdir())}
+    required = {"CxwlDepth" + name for name in ("QuickStart", "CppQuickStart", "ThreadedCapture", "Quality",
+                                               "PointCloud", "DeviceManagement", "RgbdOverlay", "SelfTest", "Imu", "CppImu")}
     if (not offline.get("passed") or not OFFLINE_CHECKS.issubset(offline.get("checks", []))
-            or offline.get("exports") != exports or len(examples) != 8 or "CxwlDepthRgbdOverlay" not in examples
+            or offline.get("exports") != exports or set(examples) != required
             or offline.get("example_sha256") != examples):
         raise ValueError("The customer examples or offline acceptance checks are incomplete")
     modes = live.get("modes", [])
@@ -139,13 +144,19 @@ def main():
     for arg in ("stage", "offline", "live", "samples", "qt-licenses", "output"):
         parser.add_argument("--" + arg, type=Path, required=True)
     parser.add_argument("--windows-reference", type=Path)
-    parser.add_argument("--manual", type=Path)
+    parser.add_argument("--manual", type=Path, required=True)
+    parser.add_argument("--edition", choices=customer_sdk.EDITIONS, required=True)
+    parser.add_argument("--motion", type=Path)
     parser.add_argument("--qt-sbom", type=Path)
     args = parser.parse_args()
     stage = args.stage.resolve()
     product = read_json(ROOT / "sdk/product.json")
     offline, live, samples = (read_json(path) for path in (args.offline, args.live, args.samples))
     receipt = check_acceptance(stage, args.arch, offline, live, samples, product)
+    if args.edition == "IMU":
+        if not args.motion:
+            parser.error("--motion is required for the IMU edition")
+        customer_sdk.validate_motion(read_json(args.motion), live["library_sha256"])
     check_ffmpeg(stage)
     receipt["ffmpeg_lgpl_configuration_verified"] = True
     if args.windows_reference:
@@ -153,7 +164,8 @@ def main():
         receipt["windows_abi_and_exports_match"] = True
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    name = f"Cxwl-Depth-Camera-SDK-v{product['sdk_version']}-linux-{args.arch}"
+    arch_label = "x86-64" if args.arch == "x64" else "ARM64"
+    name = f"CXWL-Depth-SDK-{product['sdk_version']}-{args.edition}-Linux-{arch_label}"
     archive = output / (name + ".tar.gz")
     checksum = archive.with_suffix(archive.suffix + ".sha256")
     if archive.exists() or checksum.exists():
@@ -161,22 +173,9 @@ def main():
     with tempfile.TemporaryDirectory(dir=output) as temporary:
         scratch = Path(temporary)
         root = scratch / name
-        shutil.copytree(stage, root, symlinks=True)
-        shutil.copyfile(ROOT / "LICENSE", root / "LICENSE")
-        shutil.copyfile(ROOT / "docs/DEPTH_SDK_LINUX.md", root / "Doc/Linux-SDK.md")
-        guide = (ROOT / "docs/sdk/registration.md").read_text(encoding="utf-8")
-        (root / "Doc/sdk").mkdir(exist_ok=True)
-        (root / "Doc/sdk/registration.md").write_text(guide.replace("@page sdk_registration ", "# ", 1), encoding="utf-8")
-        shutil.copyfile(ROOT / "docs/POINT_CLOUD_RECORDING.md", root / "Doc/PointCloudRecording.md")
-        if args.manual:
-            manual = read_json(args.manual / "doxygen-build.json")
-            expected_platform = "Linux x86-64" if args.arch == "x64" else "Linux ARM64"
-            if (manual.get("platform"), manual.get("sdk_version"), manual.get("abi_version"),
-                    manual.get("public_header_sha256"), manual.get("functions")) != (
-                    expected_platform, product["sdk_version"], product["abi_version"],
-                    sha256(stage / "SDK/include/DepthSdk.h"), receipt["exports"]):
-                raise ValueError("API manual does not match the SDK header and architecture")
-            shutil.copytree(args.manual, root / "Doc/API")
+        public = customer_sdk.build_files(stage, root, "linux-" + args.arch, args.edition, args.manual)
+        if public["exported_functions"] != receipt["exports"]:
+            raise ValueError("Unexpected API count")
         notices = root / "Licenses"
         notices.mkdir()
         shutil.copyfile(ROOT / "tools/linux/Third-Party-Notices.md", notices / "Third-Party-Notices.md")
@@ -185,14 +184,19 @@ def main():
             shutil.copyfile(args.qt_licenses / license_name, notices / license_name)
         if args.qt_sbom:
             copy_qt_sbom(args.qt_sbom, notices / "qtbase-6.11.1.spdx")
-        write_json(root / "Doc/build-validation.json", receipt | {"offline": offline, "samples": samples})
-        write_json(root / "Doc/device-validation.json", live)
-        write_json(root / "sdk-manifest.json", receipt)
+        customer_sdk.finish(root, public)
         files = write_checksums(root)
         candidate = scratch / archive.name
+        def portable(info):
+            info.uid = info.gid = 0
+            info.uname = info.gname = ""
+            if not info.issym():
+                info.mode = 0o755 if info.isdir() or info.mode & 0o111 else 0o644
+            return info
         with tarfile.open(candidate, "w:gz", compresslevel=6) as handle:
-            handle.add(root, arcname=name)
+            handle.add(root, arcname=name, filter=portable)
         verify_archive(candidate, scratch / "verified", name, files)
+        customer_sdk.audit(scratch / "verified" / name)
         checksum_text = f"{sha256(candidate)}  {archive.name}\n"
         candidate.replace(archive)
         checksum.write_text(checksum_text, encoding="ascii")

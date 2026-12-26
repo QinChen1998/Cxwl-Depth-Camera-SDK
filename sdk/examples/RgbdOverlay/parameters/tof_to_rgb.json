@@ -1,5 +1,6 @@
 {
   "source_frame": "native SDK ToF XYZ, metres",
+  "tof_mount_degrees": 90,
   "target_frame": "right-handed RGB optical",
   "direction": "P_rgb_m = R @ P_tof_m + t_m",
   "tof_grid": [

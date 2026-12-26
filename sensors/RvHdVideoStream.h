@@ -77,10 +77,12 @@ private:
    format->interrupt_callback={[](void *p){const auto *s=static_cast<RvHdVideoStream*>(p);return int(s->isInterruptionRequested()||nowNs()>s->deadline.load());},this};
    deadline=nowNs()+12000000000LL;
    AVDictionary *options=nullptr;
-   for(const auto &item:{std::pair<const char*,const char*>{"rtsp_transport","tcp"},{"fflags","nobuffer"},{"flags","low_delay"},{"probesize","32"},{"analyzeduration","0"},{"timeout","5000000"},{"reorder_queue_size","0"}})
+   for(const auto &item:{std::pair<const char*,const char*>{"rtsp_transport","tcp"},{"flags","low_delay"},{"fpsprobesize","0"},{"probesize","262144"},{"analyzeduration","100000"},{"timeout","5000000"},{"reorder_queue_size","0"}})
     a->av_dict_set(&options,item.first,item.second,0);
    const auto address=url.toUtf8();const int opened=a->avformat_open_input(&format,address.constData(),nullptr,&options);a->av_dict_free(&options);
    require(opened>=0,"Cannot open managed H.265 stream");
+   // Keep probe packets for the decoder. Discarding a probed IDR can leave
+   // inter-predicted frames with no references on a fresh RTSP connection.
    require(a->avformat_find_stream_info(format,nullptr)>=0,"H.265 stream parameters unavailable");
    int video=-1;for(unsigned i=0;i<format->nb_streams;++i)if(format->streams[i]->codecpar->codec_type==AVMEDIA_TYPE_VIDEO){require(video<0,"Multiple video streams");video=int(i);}
    require(video>=0&&format->streams[video]->codecpar->codec_id==AV_CODEC_ID_HEVC,"Managed source must be H.265");
@@ -110,9 +112,11 @@ private:
      a->av_frame_unref(frame);
     }
    };
+   bool waitingForKey=true;
    while(!isInterruptionRequested()){
     deadline=nowNs()+6000000000LL;const int rc=a->av_read_frame(format,packet);if(rc<0){if(isInterruptionRequested())break;throw std::runtime_error("Managed H.265 transport disconnected");}
-    if(packet->stream_index==video){
+    if(packet->stream_index==video && (!waitingForKey || (packet->flags&AV_PKT_FLAG_KEY))){
+     waitingForKey=false;
      int sent=a->avcodec_send_packet(codec,packet);if(sent==AVERROR(EAGAIN)){receive();sent=a->avcodec_send_packet(codec,packet);}require(sent>=0,"H.265 packet rejected");receive();
     }
     a->av_packet_unref(packet);

@@ -1,15 +1,17 @@
-# RGBD 深度相机 SDK v3.1.2 · USB 直连 {#sdk_home}
+# RGBD 深度相机 SDK v3.2.0 · USB 直连 {#sdk_home}
 
-Windows x64 C/C++ SDK，版本 3.1.2。应用通过同一会话获取 8×8、16×16 或 48×32 径向米制深度和 2304×1296 RGB8 视频。三种分辨率均提供普通和高精度档。
+Windows x64 C/C++ SDK，版本 3.2.0。应用通过同一会话获取 8×8、16×16 或 48×32 径向米制深度和 2304×1296 RGB8 视频。三种分辨率均提供普通和高精度档。
 
-本构建适用于预装 `1.0.0-preview.3-usb-direct` 设备服务并配备本机 F6 标定的相机。通过 USB 访问 `172.32.0.93:8943`。
+本构建适用于预装配套 USB 服务并配备本机 F6 标定的 RV1103 相机。开启 IMU 需要设备服务和相应档位支持。通过 USB 访问 `172.32.0.93:8943`。
 
 C/C++ 使用同一个 DLL，调用方无需 Qt 开发环境。Qt Viewer 示例使用 Qt Widgets 绘制。
+
+先查阅 @ref sdk_device_profiles ，确认单台设备的装配方向和可用档位。六轴数据接入方式见 @ref sdk_motion 。
 
 ## 开始使用
 
 1. 阅读 @ref sdk_build ，准备 USB 接入及运行依赖。
-2. 无相机运行 `CxwlDepthSelfTest.exe` 检查 DLL、六档能力和公开接口。连接相机后运行 `CxwlDepthPointCloud.exe -Out <已有目录>` 保存 PLY 和深度图。
+2. 登记并选择相机后，运行 `StartCapture.cmd` 采集双流或三流。运行 `CxwlDepthPointCloud.exe -Out <已有目录>` 保存 PLY 和深度图。
 3. 接入相机后运行 `Example/bin/CxwlDepthViewer.exe`，或编译 `Example/c/QuickStart`。
 
 ## 选择连接方式
@@ -18,7 +20,9 @@ C/C++ 使用同一个 DLL，调用方无需 Qt 开发环境。Qt Viewer 示例�
 - **按指定条件连接并启动**用 `CxwlDepth_ConnectWithOptions`。例如上位机已选中一台相机，或现场只允许连接已登记的设备。
 - **先配置、按需启动**用 `CxwlDepth_Open`。例如检测软件先选设备和采集模式，等操作员点击开始后再调用 `CxwlDepth_Start`。
 
-三种入口的调用顺序和结束方式见 @ref sdk_connection_modes "连接方式与适用场景"。
+- **选机后先查能力**用 `CxwlDepth_OpenSelectedDevice`。传入已登记设备 ID，或传入整机号及扫描标识。
+
+各入口的调用顺序和结束方式见 @ref sdk_connection_modes "连接方式与适用场景"。
 
 ## 文档导航
 

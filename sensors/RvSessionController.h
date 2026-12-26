@@ -11,6 +11,8 @@
 #include "RvDtofCandidates.h"
 #include "RvTofFrame.h"
 
+namespace RvImu { class Stream; }
+struct CxwlDepthDeviceCapabilities;
 class QProcess;
 class RvDtofBoardStream;
 class RvHdVideoStream;
@@ -30,6 +32,7 @@ public:
     QString deviceStorePath() const { return m_deviceStorePath; }
     RvDeviceProfile deviceProfile() const { return m_device; }
     void reloadDeviceProfiles();
+    bool selectAttachedProfile(const RvDeviceProfile &profile);
     bool selectDevice(const QString &id);
 
     bool busy() const { return m_tunerExclusive || m_controlPending || m_waitingForSelectedFrame || m_transitioning || m_boardFileOperation; }
@@ -38,6 +41,8 @@ public:
     AutomaticConnectionStage automaticConnectionStage() const { return m_automaticConnectionStage; }
     bool automaticConnecting() const { return m_automaticConnectionStage != AutomaticConnectionStage::Idle; }
     RvTunerController *tuner() const { return m_tuner; }
+    RvImu::Stream &motion();
+    const CxwlDepthDeviceCapabilities *captureCapabilities() const;
     bool userStopped() const { return m_userStopped; }
     bool retainingRecoveryDisplay() const { return !m_destroying && !m_userStopped && m_recoveryDisplayTimer.isActive(); }
     bool waitingForReconnect() const { return m_reconnectTimer.isActive(); }

@@ -3,6 +3,7 @@
  * Expected output: version, copied depth dimensions and point count. */
 #include <DepthSdk.hpp>
 #include "SampleSupport.h"
+#include "SampleJson.h"
 #include <iostream>
 #include <memory>
 struct Capture { std::unique_ptr<cxwl::DepthFrame> frame; std::unique_ptr<cxwl::Image> cloud; std::exception_ptr error; };
@@ -19,16 +20,41 @@ static void CXWL_DEPTH_CALL receive(void *user,const CxwlDepthFrame *frame) {
     }
     catch(...) { capture.error=std::current_exception(); }
 }
-int main() {
+int main(int argc,char **argv) {
+    const char *sn=nullptr;
+    const bool inspect=argc==3 && (!strcmp(argv[1],"--firmware") || !strcmp(argv[1],"--build"));
+    if (inspect && *argv[2]) sn=argv[2];
+    else if (argc==2 && *argv[1] && argv[1][0]!='-') sn=argv[1];
+    else if (argc==3 && !strcmp(argv[1],"--sn") && *argv[2]) sn=argv[2];
+    else if (argc!=1) return 2;
     sample_console();
     Capture capture;
     if(!sample_logging()) return 1;
     try {
         std::cout<<"SDK "<<cxwl::version().version_utf8<<"\n";
-        cxwl::Session session(CXWL_DEPTH_BOARD, receive, nullptr, &capture);
+        // The manager must outlive a session selected from its current scan.
+        std::unique_ptr<cxwl::Manager> manager;
+        std::unique_ptr<cxwl::Session> session;
+        if (sn) {
+            manager=std::make_unique<cxwl::Manager>();
+            const auto snapshot=cxwl::attached_devices(manager->get());
+            char token[33];
+            if (!sample_scan_id(snapshot.c_str(),token)) throw std::runtime_error("Missing scan ID");
+            if (inspect) {
+                const uint32_t flags=!strcmp(argv[1],"--build")?CXWL_DEPTH_FIRMWARE_REQUIRE_BUILD:0;
+                std::cout << cxwl::query_firmware(manager->get(),sn,token,flags) << "\n";
+                return 0;
+            }
+            session=std::make_unique<cxwl::Session>(manager->get(),sn,token,CXWL_DEPTH_BOARD,receive,nullptr,&capture);
+            std::cout << cxwl::product_info(session->get()) << "\n";
+        } else if (const char *store = sample_store()) {
+            session=std::make_unique<cxwl::Session>(sample_saved_options(CXWL_DEPTH_BOARD, store),receive,nullptr,&capture);
+        } else {
+            session=std::make_unique<cxwl::Session>(CXWL_DEPTH_BOARD,receive,nullptr,&capture);
+        }
         const auto deadline=sample_deadline(SAMPLE_CAPTURE_TIMEOUT_MS);
         while(!capture.frame && !capture.error && sample_now_ms()<deadline)
-            if(!sample_poll(session.get())) return 1;
+            if(!sample_poll(session->get())) return 1;
         if(capture.error) std::rethrow_exception(capture.error);
         if(!capture.frame) throw std::runtime_error("等待深度帧超时 / No depth frame before timeout");
         const auto image=capture.frame->image.view();

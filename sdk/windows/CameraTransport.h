@@ -17,6 +17,7 @@ struct Channel {
     Endpoint endpoint;
     QString boot, instance;
     QByteArray preface;
+    QJsonObject product{};
 };
 Channel openChannel(const Endpoint &endpoint, const QString &instance = {}, const QString &boot = {});
 QJsonObject exchange(Channel &, const QByteArray &op, const QByteArray &credential,

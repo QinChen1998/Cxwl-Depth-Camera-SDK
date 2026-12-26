@@ -3,6 +3,7 @@
 #include "../demo/DepthSdkClient.h"
 #include <QCloseEvent>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QListWidget>
 #include <QMessageBox>
@@ -13,7 +14,8 @@
 
 RvDeviceManagerDialog::RvDeviceManagerDialog(DepthSdkClient *session, QWidget *parent)
     : QDialog(parent), m_session(session), m_devices(new QListWidget(this)),
-      m_usb(new QPushButton(this)), m_select(new QPushButton(this)), m_remove(new QPushButton(this)),
+      m_usb(new QPushButton(this)), m_mount(new QPushButton(this)),
+      m_select(new QPushButton(this)), m_remove(new QPushButton(this)),
       m_maintain(new QPushButton(this)), m_recover(new QPushButton(this)),
       m_status(new QLabel(this))
 {
@@ -21,6 +23,7 @@ RvDeviceManagerDialog::RvDeviceManagerDialog(DepthSdkClient *session, QWidget *p
     resize(660, 320);
     m_devices->setObjectName("rvDeviceList");
     m_usb->setObjectName("rvDeviceConnectUsb");
+    m_mount->setObjectName("rvDeviceTofMount");
     m_select->setObjectName("rvDeviceUse");
     m_remove->setObjectName("rvDeviceRemove");
     m_maintain->setObjectName("rvDeviceMaintainCapture");
@@ -30,7 +33,11 @@ RvDeviceManagerDialog::RvDeviceManagerDialog(DepthSdkClient *session, QWidget *p
     m_status->setWordWrap(true);
 
     auto *layout = new QVBoxLayout(this);
-    layout->addWidget(m_usb, 0, Qt::AlignLeft);
+    auto *connection = new QHBoxLayout;
+    connection->addWidget(m_usb);
+    connection->addWidget(m_mount);
+    connection->addStretch();
+    layout->addLayout(connection);
     layout->addWidget(m_devices, 1);
     auto *actions = new QHBoxLayout;
     actions->addWidget(m_select);
@@ -42,6 +49,7 @@ RvDeviceManagerDialog::RvDeviceManagerDialog(DepthSdkClient *session, QWidget *p
     layout->addWidget(m_status);
 
     connect(m_usb, &QPushButton::clicked, this, [this] { connectViaUsb(); });
+    connect(m_mount, &QPushButton::clicked, this, &RvDeviceManagerDialog::editTofMount);
     connect(m_select, &QPushButton::clicked, this, &RvDeviceManagerDialog::selectDevice);
     connect(m_remove, &QPushButton::clicked, this, &RvDeviceManagerDialog::removeDevice);
     connect(m_maintain, &QPushButton::clicked, this, &RvDeviceManagerDialog::checkBoardFiles);
@@ -109,6 +117,7 @@ void RvDeviceManagerDialog::syncControls()
     m_usb->setEnabled(m_registryReady && !operationPending() && !m_session->busy() && m_session->userStopped());
     m_devices->setEnabled(!operationPending());
     const bool allowed = canManageSavedDevice();
+    m_mount->setEnabled(allowed);
     m_select->setEnabled(allowed && !m_devices->currentItem()->data(Qt::UserRole + 1).toBool());
     m_remove->setEnabled(allowed);
     m_maintain->setEnabled(allowed);
@@ -267,11 +276,41 @@ void RvDeviceManagerDialog::message(const QString &text, bool error)
     m_status->setStyleSheet(error ? "color: #c64a42;" : "");
 }
 
+void RvDeviceManagerDialog::editTofMount()
+{
+    if (!canManageSavedDevice()) return;
+    const auto id = selectedId();
+    CxwlDepthDeviceCapabilities caps{};
+    if (m_session->tofMount(id, caps) != CXWL_DEPTH_OK) {
+        message(tr("Cannot verify the selected camera. Check its USB connection."), true);
+        return;
+    }
+    if (caps.mount_source == CXWL_MOUNT_SOURCE_DEVICE) {
+        message(tr("The camera reports a ToF mount of %1°.").arg(caps.tof_mount_degrees));
+        return;
+    }
+    const QStringList labels{tr("Unknown (clear local setting)"), QStringLiteral("0°"), QStringLiteral("90°")};
+    const int current = caps.tof_mount_degrees == 90 ? 2 : caps.tof_mount_degrees == 0 ? 1 : 0;
+    bool ok = false;
+    const auto answer = QInputDialog::getItem(this, tr("ToF mount"),
+        tr("ToF relative to RGB for %1 (stored on this computer)").arg(m_devices->currentItem()->text()),
+        labels, current, false, &ok);
+    if (!ok || !canManageSavedDevice() || id != selectedId()) return;
+    const int degrees = answer == labels[1] ? 0 : answer == labels[2] ? 90 : CXWL_TOF_MOUNT_UNKNOWN;
+    if (m_session->tofMount(id, caps, degrees) != CXWL_DEPTH_OK || caps.tof_mount_degrees != degrees) {
+        message(tr("Cannot confirm the new ToF mount. Check the camera and try again."), true);
+        return;
+    }
+    message(degrees == CXWL_TOF_MOUNT_UNKNOWN ? tr("ToF mount cleared. Registration needs a known angle.")
+                                             : tr("ToF mount saved for this camera (%1°).").arg(degrees));
+}
+
 void RvDeviceManagerDialog::initializeLabels()
 {
     setWindowTitle(tr("Device Manager"));
     m_devices->setAccessibleName(tr("Saved devices"));
     m_usb->setText(tr("Connect via USB"));
+    m_mount->setText(tr("ToF mount"));
     m_select->setText(tr("Use selected device"));
     m_remove->setText(tr("Remove device"));
     m_maintain->setText(tr("Check board files"));

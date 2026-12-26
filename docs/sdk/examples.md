@@ -4,14 +4,16 @@ C 和 C++ 链接同一份 CxwlDepthSdk.lib、加载同一个 DLL，无需分别�
 
 | 示例 | 运行参数 | 演示及输出 |
 |---|---|---|
+| CxwlDepthDeviceManagement | `profile ID` 或 `profile-sn SN`，后面可加 `0`、`90` 或 `clear` | 读取设备能力，显式设置或清除本机 ToF 安装角度 |
+| CxwlDepthImu、CxwlDepthCppImu | `--id ID` 或 `--sn SN` | IMU 适配版先选机再启用运动流，等待有效时间，读取样本并停采 |
+| CxwlDepthRgbdOverlay | `--save overlay.png`，可加 `--sn SN`、`--calibration file.json` | 仅在安装角度与外参匹配时叠加同帧原生 XYZ |
 | CxwlDepthQuickStart | 可选模式 `board` 或 `high`，可选参数 `--reconnect` | 日志、诊断、等待两条流、主动重连、BUSY 关闭 |
 | CxwlDepthQuality | 无 | 检查尺寸和跨度，逐行复制同帧深度、SNR 和有效位，统计可用点并显示首个可用点。无可用点时提示近距离复测 |
 | CxwlDepthPointCloud | `[-Out dir]` | 保存板端 XYZ 点云和同帧径向深度图，需要相机 |
 | CxwlDepthDeviceManagement | list / scan / connect-usb / connect-saved ID / select ID / remove ID / repair ID / maintain ID / recover ID | 列出登记设备，核验 USB 并登记，按 ID 采集指定相机，或执行维护与恢复。两路就绪后打印设备 ID 并释放会话。 |
 | CxwlDepthCppQuickStart | 无 | C++ Session、错误处理、回调中复制、回调外读取副本 |
 | CxwlDepthThreadedCapture | 无 | 工作线程创建、轮询、关闭；消费线程只读副本；最新帧覆盖队列 |
-| CxwlDepthSelfTest | `[-v] [-Report file.json]` | 离线检查公开导出、版本、六档能力和点云接口，并可输出诊断 JSON |
-| CxwlDepthViewer | 无 | Qt Widgets 完整参考程序，SDK 调用集中在 demo/DepthSdkClient.cpp |
+| CxwlDepthViewer | 无 | 预编译的 Qt Widgets 图形程序，支持查看 RGB、深度与点云 |
 | CxwlDepthRgbdOverlay | `--save overlay.png` 或 `--project 0,0,1` | 独立配准示例。把同帧 ToF XYZ 投到 SDK 原始彩色图，Windows 无参数时显示实时窗口。见 @ref sdk_registration 。 |
 
 ## 推荐运行顺序
@@ -20,15 +22,14 @@ C 和 C++ 链接同一份 CxwlDepthSdk.lib、加载同一个 DLL，无需分别�
 powershell -File Script/verify-sdk.ps1 -Strict
 $out = Join-Path ([IO.Path]::GetTempPath()) ('cxwl-sdk-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $out | Out-Null
-./Example/bin/CxwlDepthSelfTest.exe -v -Report (Join-Path $out 'self-test.json')
-# 接好已登记的相机后执行
+# 首次连接先扫描，核对唯一的目标相机后再登记
+./Example/bin/CxwlDepthDeviceManagement.exe scan
+./Example/bin/CxwlDepthDeviceManagement.exe connect-usb
+# 已登记时从此处开始
+./Example/bin/CxwlDepthDeviceManagement.exe list
 ./Example/bin/CxwlDepthPointCloud.exe -Out $out
 ./Example/bin/CxwlDepthQuickStart.exe board
 ./Example/bin/CxwlDepthQuickStart.exe high --reconnect
-# 接好已登记的相机后执行
-./Example/bin/CxwlDepthPointCloud.exe -Out $out
-./Example/bin/CxwlDepthDeviceManagement.exe scan
-./Example/bin/CxwlDepthDeviceManagement.exe connect-usb
 ```
 
 PointCloud 在 `-Out` 指定的已有目录创建 cloud.ply 与 depth.pgm。省略参数时使用当前目录。PGM 保存大端 16 位毫米值，0 表示无效。该命令行示例的 cloud.ply 以 ASCII 文本写入有效 XYZ，单位米。Viewer 和 `CxwlDepth_SavePointCloudPly` 导出小端二进制 PLY。文件写入失败返回非零。
@@ -52,7 +53,7 @@ PointCloud 在 `-Out` 指定的已有目录创建 cloud.ply 与 depth.pgm。省�
 
 | 我要完成的任务 | API／字段 | 参考示例 |
 |---|---|---|
-| 无相机验证运行库 | `CxwlDepth_AbiVersion`、`CxwlDepth_GetCapabilities` | SelfTest |
+| 无相机验证运行库 | `CxwlDepth_AbiVersion`、`CxwlDepth_GetCapabilities` | 使用 `DepthSdk.h` 直接调用 |
 | 快速连接并接收两条流 | `CxwlDepth_Connect`、`CxwlDepth_WaitForEvent`、`frame.stream` | C QuickStart |
 | 连接指定已登记设备 | `CxwlDepth_ConnectWithOptions`、`CXWL_DEPTH_TARGET_SAVED`、`CXWL_DEPTH_CONNECT_SAVED_ONLY` | DeviceManagement connect-saved ID |
 | 检查 USB 后登记 | `CxwlDepth_ScanUsb`、`CxwlDepthManagerStatus.usb_check_id` | DeviceManagement connect-usb |

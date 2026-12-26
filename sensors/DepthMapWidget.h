@@ -51,7 +51,8 @@ private:
     void editNativeTofRotation();
     void syncNativeTofRotation();
     QPushButton *m_nativeTofAngle = nullptr;
-    int m_nativeTofRotation = 90;
+    int m_nativeTofRotation = 0;
+    QString m_tofDisplayKey;
     QPushButton *m_saveButton = nullptr;
     QComboBox *m_colorMode = nullptr;
     QCheckBox *m_blackOutsideRange = nullptr;

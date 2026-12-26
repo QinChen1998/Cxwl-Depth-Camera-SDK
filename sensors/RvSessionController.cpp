@@ -1,4 +1,5 @@
 #include "RvSessionController.h"
+#include "RvImuStream.h"
 #include "RvTunerController.h"
 #include "../RuntimeDiscovery.h"
 #include "RvHdVideoStream.h"
@@ -29,6 +30,7 @@ struct RvSessionController::ServiceState {
     QFutureWatcher<Result> operation;
     QFutureWatcher<QString> ping;
     QTimer heartbeat;
+    RvImu::Stream motion;
     std::shared_ptr<DeviceService::Capture> capture;
     std::unique_ptr<DeviceService::MediaPipe> depth, rgb;
     quint16 depthPort=0,rgbPort=0;
@@ -55,6 +57,11 @@ RvSessionController::RvSessionController(QObject *parent, const QString &deviceS
     connect(&m_switchFrameTimeout, &QTimer::timeout, this, [this] {
         failPreviewControl(tr("No frames arrived for the selected board preset. Check board status."), true);
     });
+    connect(&motion().timer,&QTimer::timeout,this,[this] {
+        if(m_destroying || m_userStopped || m_controlPending)return;
+        const auto error=motion().dispatch(m_presentationEpoch);
+        if(!error.isEmpty())failPreviewControl(error);
+    });
     m_service->heartbeat.setInterval(5000);
     connect(&m_service->heartbeat,&QTimer::timeout,this,[this] {
         auto c=m_service->capture;
@@ -77,9 +84,14 @@ RvSessionController::RvSessionController(QObject *parent, const QString &deviceS
             updateState();return;
         }
         try {
-            RvDeviceStore store(m_deviceStorePath);
-            if(store.revision()!=m_deviceRevision || store.byId(m_device.id).json()!=m_device.json() || result.capture->generation!=m_dtofToken)
-                throw std::runtime_error("Device registration changed during capture start");
+            if(result.capture->generation!=m_dtofToken) throw std::runtime_error("Capture generation changed");
+            if (m_device.attachedProduct.isEmpty()) {
+                RvDeviceStore store(m_deviceStorePath);
+                if(store.revision()!=m_deviceRevision || store.byId(m_device.id).json()!=m_device.json())
+                    throw std::runtime_error("Device registration changed during capture start");
+            } else if(result.capture->identity.product["certificate_sha256"]!=m_device.attachedProduct["certificate_sha256"]) {
+                throw std::runtime_error("Product identity changed during capture start");
+            }
             m_service->depth=std::make_unique<DeviceService::MediaPipe>(*result.capture,false);
             m_service->rgb=std::make_unique<DeviceService::MediaPipe>(*result.capture,true);
             m_service->depthPort=m_service->depth->listenPort();m_service->rgbPort=m_service->rgb->listenPort();
@@ -128,6 +140,7 @@ RvSessionController::~RvSessionController()
     m_controlTimeout.stop();
     m_switchFrameTimeout.stop();
     m_service->heartbeat.stop();
+    motion().end();
     m_service->operation.disconnect(this);
     m_service->operation.waitForFinished();
     m_service->ping.waitForFinished();
@@ -183,6 +196,15 @@ void RvSessionController::reloadDeviceProfiles()
     }
 }
 
+bool RvSessionController::selectAttachedProfile(const RvDeviceProfile &profile)
+{
+    if (m_destroying || !m_userStopped || busy() || m_tunerExclusive || !profile.ready()
+        || profile.attachedProduct["verified"] != true) return false;
+    stop();
+    applyDeviceProfile(profile);
+    return true;
+}
+
 bool RvSessionController::selectDevice(const QString &id)
 {
     if (m_destroying || !m_userStopped || busy()) return false;
@@ -197,6 +219,8 @@ bool RvSessionController::selectDevice(const QString &id)
 
 void RvSessionController::applyDeviceProfile(const RvDeviceProfile &device)
 {
+    if (m_device.serial != device.serial || m_device.identity() != device.identity())
+        motion().configure(CXWL_MOTION_OFF, 0);
     m_device=device;m_deviceError.clear();
     m_deviceRevision.clear();
     m_dtofReceipt = {};
@@ -320,11 +344,17 @@ void RvSessionController::submitCapture(bool startAfter, bool reconnecting, bool
     m_dtofToken = QUuid::createUuid().toString(QUuid::Id128);
     m_dtofReceipt = {};
     try {
-        RvDeviceStore store(m_deviceStorePath);const auto selected=store.byId(m_device.id);
-        if(reconnecting&&(store.revision()!=m_deviceRevision||selected.json()!=m_device.json()))
-            throw std::runtime_error("Device registry or trusted profile changed before stream recovery");
-        if(!m_deviceError.isEmpty() || !selected.ready())throw std::runtime_error("Select a configured trusted device in Settings > Device Manager");
-        m_device=selected;m_deviceRevision=store.revision();
+        if (m_device.attachedProduct.isEmpty()) {
+            RvDeviceStore store(m_deviceStorePath);const auto selected=store.byId(m_device.id);
+            if(reconnecting&&(store.revision()!=m_deviceRevision||selected.json()!=m_device.json()))
+                throw std::runtime_error("Device registry or trusted profile changed before stream recovery");
+            if (selected.serial != m_device.serial || selected.identity() != m_device.identity())
+                throw std::runtime_error("Selected camera identity changed. Select the device again.");
+            if(!m_deviceError.isEmpty() || !selected.ready())throw std::runtime_error("Select a configured trusted device in Settings > Device Manager");
+            m_device=selected;m_deviceRevision=store.revision();
+        } else if(!m_device.ready() || m_device.attachedProduct["verified"] != true) {
+            throw std::runtime_error("Missing verified CX101 attachment");
+        }
     }catch(const std::exception &e){failPreviewControl(QString::fromUtf8(e.what()));return;}
     if(receptionAuthorized())launchServiceCapture(reconnecting?priorOwner["owner_boot"].toString():expectedBoot);
 }
@@ -354,6 +384,7 @@ void RvSessionController::failPreviewControl(const QString &reason, bool retry)
     });
     m_controlTimeout.stop(); m_switchFrameTimeout.stop();
     m_controlPending = false; m_waitingForSelectedFrame = false;
+    motion().end(true);
     m_userStopped = true;
     m_recoveryDisplayTimer.stop();
     m_reconnectTimer.stop(); stopReceivers();
@@ -471,6 +502,7 @@ void RvSessionController::beginConnection()
     m_reconnectTimer.stop();
     stopReceivers();
     const quint64 epoch = m_presentationEpoch;
+    if(m_service->capture)motion().begin(*m_service->capture,epoch);
     const auto stillConnecting = [this, epoch] {
         return !m_userStopped && !m_controlPending && epoch == m_presentationEpoch;
     };
@@ -507,6 +539,11 @@ void RvSessionController::beginConnection()
         metadata["source_generation"]=metadata["generation"];metadata["generation"]=double(m_presentationEpoch);
         metadata["calibration_release"]=RvCalibration::Release;
         metadata["sensor_mode"]=RvCaptureContract::sensorMode(m_dtofMode);
+        if (const auto *caps = captureCapabilities()) {
+            metadata["tof_index"] = 0;
+            metadata["tof_mount_degrees"] = caps->tof_mount_degrees;
+            metadata["tof_mount_source"] = int(caps->mount_source);
+        }
         m_nativeDepthExpiry.start(std::max(1,RvCaptureContract::FreshMs-int(std::ceil(age))));
         if(m_waitingForSelectedFrame){m_waitingForSelectedFrame=false;m_switchFrameTimeout.stop();updateState();}
         if(!current())return;
@@ -587,6 +624,7 @@ void RvSessionController::scheduleReconnect(const QString &reason)
 
 void RvSessionController::stopReceivers(bool retainBoardReceiver)
 {
+    motion().end();
     ++m_presentationEpoch;
     m_hdVideoSeen=false;
     m_rtspStatusReady = false;
@@ -679,7 +717,19 @@ void RvSessionController::presentVideo()
 QString RvSessionController::serviceVideoUrl() const {
     return QStringLiteral("rtsp://127.0.0.1:%1/live/0").arg(m_service->rgbPort);
 }
+RvImu::Stream &RvSessionController::motion() { return m_service->motion; }
+
+const CxwlDepthDeviceCapabilities *RvSessionController::captureCapabilities() const
+{
+    const auto &capture = m_service->capture;
+    return !m_userStopped && !m_controlPending && capture && capture->generation == m_dtofToken
+        ? &capture->identity.capabilities : nullptr;
+}
+
 void RvSessionController::launchServiceCapture(const QString &expectedBoot) {
+    motion().prepare();
+    const bool imu=motion().enabled();
+    const auto store=m_deviceStorePath;
     auto old=std::move(m_service->capture);
     m_service->heartbeat.stop();m_service->depth.reset();m_service->rgb.reset();
     const auto device=m_device;
@@ -690,7 +740,10 @@ void RvSessionController::launchServiceCapture(const QString &expectedBoot) {
         ServiceState::Result result;
         try {
             if(old)DeviceService::stop(*old);
-            result.capture=std::make_shared<DeviceService::Capture>(DeviceService::start(device,mode,generation,expectedBoot));
+            result.capture=std::make_shared<DeviceService::Capture>(DeviceService::start(device,mode,generation,expectedBoot,imu,store));
+        } catch(const DeviceService::ReleaseError &e) {
+            result.stopFailed=true;
+            result.error=QString::fromUtf8(e.what());
         } catch(const DeviceService::RegistrationError &e) {
             result.registrationFailed=true;
             result.error=QString::fromUtf8(e.what());
@@ -699,6 +752,7 @@ void RvSessionController::launchServiceCapture(const QString &expectedBoot) {
     }));
 }
 void RvSessionController::stopServiceCapture() {
+    motion().end();
     m_service->heartbeat.stop();m_service->depth.reset();m_service->rgb.reset();
     if(m_service->pending || !m_service->capture)return;
     auto c=std::move(m_service->capture);

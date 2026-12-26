@@ -1,5 +1,7 @@
 #include "DepthSdk.h"
+#include "TofMountStore.h"
 #include "../sensors/RvImagingSchemes.h"
+#include "../sensors/RvImuStream.h"
 #include "DepthSdkQt.h"
 #include "../RuntimeDiscovery.h"
 #include "../sensors/RvSessionController.h"
@@ -10,9 +12,11 @@
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QRegularExpression>
 #include <QJsonDocument>
 #include <QMutex>
 #include "windows/DeviceService.h"
+#include "windows/ProductIdentity.h"
 #include <QtConcurrent/QtConcurrentRun>
 #include <QtCore/QFutureWatcher>
 #include <QScopedValueRollback>
@@ -84,20 +88,23 @@ const char *resultText(CxwlDepthResult result) {
     default: return "Operation unavailable; check runtime, offline guard and state diagnostics.";
     }
 }
-template<class Call> CxwlDepthResult publicCall(const char *operation, Call call) {
+template<class Call> CxwlDepthResult publicCall(const char *operation, Call call, const bool *stopPending = nullptr) {
     if (inLogCallback) return CXWL_DEPTH_BUSY;
     CxwlDepthResult result;
     try { result = call(); } catch (...) { result = CXWL_DEPTH_UNAVAILABLE; }
     if (result != CXWL_DEPTH_OK) {
         lastError = {}; lastError.size = sizeof(lastError); lastError.code = result;
         textField(lastError.function_utf8, QByteArray(operation));
-        textField(lastError.message_utf8, QByteArray(resultText(result)));
+        const bool waiting = result == CXWL_DEPTH_BUSY && stopPending && *stopPending;
+        const uint32_t level = waiting ? CXWL_DEPTH_LOG_INFO : CXWL_DEPTH_LOG_ERROR;
+        textField(lastError.message_utf8, QByteArray(waiting
+            ? "Waiting for shutdown. Dispatch events and retry." : resultText(result)));
         CxwlDepthLogCallback callback; void *context; uint32_t severity;
         { std::lock_guard<QMutex> lock(sessionMutex); callback = logCallback; context = logUser; severity = logSeverity; }
-        if (callback && severity >= CXWL_DEPTH_LOG_ERROR) {
+        if (callback && severity >= level) {
             QScopedValueRollback<bool> guard(inLogCallback, true);
             const auto message = QByteArray(operation) + ": " + lastError.message_utf8;
-            try { callback(context, CXWL_DEPTH_LOG_ERROR, message.constData()); } catch (...) {}
+            try { callback(context, level, message.constData()); } catch (...) {}
         }
     }
     return result;
@@ -159,6 +166,8 @@ struct CxwlDepthSession {
     std::unique_ptr<StandaloneApplication> standalone;
     std::unique_ptr<RvSessionController> controller;
     RvUsbEnrollment *usb = nullptr;
+    CxwlDepthImuCallback onImu = nullptr;
+    void *imuUser = nullptr;
     CxwlDepthFrameCallback onFrame = nullptr;
     CxwlDepthFrameExCallback onFrameEx = nullptr;
     RvTofFrame rawTof;
@@ -448,6 +457,9 @@ struct CxwlDepthDeviceManager {
     uint32_t nextTarget = CXWL_DEPTH_TARGET_AUTO;
     quint64 nextCheck = 0;
     bool closing = false;
+    QString attachmentId;
+    QMap<QString,RvDeviceProfile> attachments;
+    quint64 attachmentStop=0;
 
     void event(uint32_t type)
     {
@@ -476,16 +488,24 @@ struct CxwlDepthDeviceManager {
         bool registryMatches = false;
         try { registryMatches = RvDeviceStore(controller->deviceStorePath()).revision() == expectedRevision; }
         catch (const std::exception &) {}
+        const bool calibrating = !isRecovery && maintenance["kind"]=="dual_green";
+        const auto rgb = receipt["rgb_lsc"].toObject();
         const bool ready = exitCode == 0 && registryMatches && receipt["trusted_device"].toObject() == expectedProfile
-            && receipt["device_registry_revision"] == expectedRevision && receipt["capture_runtime"] == "ready"
-            && receipt["automatic_tof"] == "ready"
-            && (!isRecovery || (receipt["recovery_protocol"] == "capture-fault-recovery-v1" && receipt["faults_cleared"] == true));
+            && receipt["device_registry_revision"] == expectedRevision
+            && (calibrating ? (rgb["verified"]==true && rgb["trial_loaded"]==true)
+                : (receipt["capture_runtime"] == "ready" && receipt["automatic_tof"] == "ready"
+                    && (!isRecovery || (receipt["recovery_protocol"] == "capture-fault-recovery-v1"
+                        && receipt["faults_cleared"] == true))));
         auto &operation = isRecovery ? recovery : maintenance;
         const auto detail = failure.isEmpty() ? workerError : failure;
         operation = {{"state", ready ? "ready" : "error"}, {"exit_code", exitCode},
                        {"error", ready ? QString() : detail.isEmpty() ? QStringLiteral("Device operation receipt could not be verified.") : detail},
                        {"archived_rollbacks", receipt["archived_rollbacks"].toInt()},
                        {"runtime_replaced", receipt["runtime_replaced"].toBool()}};
+        if (calibrating) {
+            operation["kind"]="dual_green";
+            if (ready) operation["rgb_lsc"]=rgb;
+        }
         if (isRecovery) {
             operation["faults_cleared"] = ready && receipt["faults_cleared"].toBool();
             operation["cleared_fault_count"] = receipt["cleared_fault_count"].toInt();
@@ -508,6 +528,12 @@ std::unique_ptr<CxwlDepthSession> createSession(const QString &runtime, const QS
         RuntimeDiscovery::setSdkPaths(runtime, preferences);
     }
     sdk->controller = std::make_unique<RvSessionController>(nullptr, store);
+    sdk->controller->motion().deliver = [session=sdk.get()](const CxwlDepthImuBatch &batch) {
+        if (!session->onImu || session->delivering || session->controller->userStopped()) return;
+        QScopedValueRollback<bool> dispatch(session->delivering, true);
+        session->noteCallback();
+        session->onImu(session->imuUser, &batch);
+    };
     if (!runtime.isEmpty()) sdk->bindCallbacks();
     return sdk;
 }
@@ -561,11 +587,13 @@ bool idleManager(const CxwlDepthDeviceManager &manager)
         && !manager.sdk->busy() && manager.sdk->controller->userStopped();
 }
 
-void beginManagedConnection(CxwlDepthSession &sdk, const RvDtofCandidates::ImagingScheme &scheme, CxwlDepthFrameCallback frame,
-                            CxwlDepthEventCallback event, void *user, uint32_t target, quint64 checkId)
+void prepareManagedSession(CxwlDepthSession &sdk, const RvDtofCandidates::ImagingScheme &scheme,
+                           bool start, uint32_t target, quint64 checkId)
 {
     sdk.managed = true;
-    sdk.captureRequested = true;
+    sdk.captureRequested = start;
+    sdk.target = target;
+    sdk.usbCheckId = checkId;
     sdk.rawTof = {}; sdk.observedMetadata = {};
     sdk.error.clear();
     sdk.repairDevice.clear();
@@ -575,12 +603,16 @@ void beginManagedConnection(CxwlDepthSession &sdk, const RvDtofCandidates::Imagi
     sdk.depthAvailable = false;
     sdk.switchEstimateMs = 0;
     sdk.controller->selectImagingScheme(QLatin1String(scheme.name));
+}
+
+void beginManagedConnection(CxwlDepthSession &sdk, const RvDtofCandidates::ImagingScheme &scheme, CxwlDepthFrameCallback frame,
+                            CxwlDepthEventCallback event, void *user, uint32_t target, quint64 checkId)
+{
+    prepareManagedSession(sdk, scheme, true, target, checkId);
     sdk.onFrame = frame;
     sdk.onFrameEx = nullptr;
     sdk.onEvent = event;
     sdk.user = user;
-    sdk.target = target;
-    sdk.usbCheckId = checkId;
     sdk.connectPending = true;
     const auto revision = ++sdk.connectRevision;
     QTimer::singleShot(0, sdk.controller.get(), [&sdk, revision] {
@@ -603,6 +635,11 @@ CxwlDepthResult disconnectSession(CxwlDepthSession &sdk)
         sdk.onFrameEx = nullptr;
         sdk.onEvent = nullptr;
         sdk.user = nullptr;
+        sdk.onImu = nullptr;
+        sdk.imuUser = nullptr;
+        sdk.controller->motion().configure(CXWL_MOTION_OFF, 0);
+        if (!sdk.controller->deviceProfile().attachedProduct.isEmpty())
+            sdk.controller->reloadDeviceProfiles();
         sdk.disconnecting = false;
         publishSession(nullptr);
     } else {
@@ -818,12 +855,23 @@ static CxwlDepthResult connectSession(const CxwlDepthConnectOptions *input, Cxwl
     return result;
 }
 
+static CxwlDepthResult closeWithStatus(const char *operation, CxwlDepthSession *session)
+{
+    bool pending = false;
+    return publicCall(operation, [&] {
+        return withSession(session, [&](CxwlDepthSession &sdk) {
+            // A valid stop request can be waiting on the board. A rejected callback
+            // re-entry never reaches this block and remains an API error.
+            const auto result = disconnectSession(sdk);
+            pending = result == CXWL_DEPTH_BUSY;
+            return result;
+        });
+    }, &pending);
+}
+
 CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Disconnect(CxwlDepthSession *session)
 {
-    return publicCall(__func__, [&]() -> CxwlDepthResult {
-    return withSession(session, disconnectSession);
-
-    });
+    return closeWithStatus(__func__, session);
 }
 
 CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Open(const CxwlDepthOptions *options, CxwlDepthSession **session)
@@ -860,10 +908,7 @@ static CxwlDepthResult openSession(const CxwlDepthOptions *options, CxwlDepthSes
 
 CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Close(CxwlDepthSession *session)
 {
-    return publicCall(__func__, [&]() -> CxwlDepthResult {
-    return withSession(session, disconnectSession);
-
-    });
+    return closeWithStatus(__func__, session);
 }
 
 CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Subscribe(
@@ -1018,6 +1063,89 @@ CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_SelectDevice(CxwlDepthSession *session
     });
 }
 
+namespace {
+CxwlDepthResult selectedCapabilities(CxwlDepthSession &sdk, CxwlDepthDeviceCapabilities &out)
+{
+    if (sdk.busy() || sdk.controller->waitingForReconnect()) return CXWL_DEPTH_BUSY;
+    if (const auto *active = sdk.controller->captureCapabilities()) {
+        out = *active;
+        return CXWL_DEPTH_OK;
+    }
+    if (!sdk.controller->userStopped()) return CXWL_DEPTH_BUSY;
+    const auto device = sdk.controller->deviceProfile();
+    if (!device.ready()) return CXWL_DEPTH_DEVICE_NOT_FOUND;
+    if (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY") == "1") return CXWL_DEPTH_UNAVAILABLE;
+    const auto store = sdk.controller->deviceStorePath();
+    if (device.attachedProduct.isEmpty() && RvDeviceStore(store).byId(device.id).json() != device.json())
+        return CXWL_DEPTH_DEVICE_NOT_FOUND;
+    out = DeviceService::Transport::verified(device).capabilities;
+    TofMountStore::resolve(out, store, TofMountStore::binding(device.serial, device.identity()));
+    return CXWL_DEPTH_OK;
+}
+}
+
+CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_GetDeviceCapabilities(
+    CxwlDepthSession *session, CxwlDepthDeviceCapabilities *out)
+{
+    return publicCall(__func__, [&] {
+        return withSession(session, [&](CxwlDepthSession &sdk) -> CxwlDepthResult {
+            if (!out) return CXWL_DEPTH_INVALID_ARGUMENT;
+            if (out->size < sizeof(*out)) return CXWL_DEPTH_BUFFER_TOO_SMALL;
+            CxwlDepthDeviceCapabilities value{};
+            const auto result = selectedCapabilities(sdk, value);
+            return result == CXWL_DEPTH_OK ? outputStruct(out, value) : result;
+        });
+    });
+}
+
+CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_SetTofMount(CxwlDepthSession *session, uint32_t index, int32_t degrees)
+{
+    return publicCall(__func__, [&] {
+        return withSession(session, [&](CxwlDepthSession &sdk) -> CxwlDepthResult {
+            if (!DeviceProfiles::knownMount(degrees) && degrees != CXWL_TOF_MOUNT_UNKNOWN)
+                return CXWL_DEPTH_INVALID_ARGUMENT;
+            if (!sdk.controller->userStopped() || sdk.busy()) return CXWL_DEPTH_BUSY;
+            if (index != 0) return CXWL_DEPTH_UNAVAILABLE;
+            CxwlDepthDeviceCapabilities caps{};
+            const auto result = selectedCapabilities(sdk, caps);
+            if (result != CXWL_DEPTH_OK) return result;
+            if (caps.mount_source == CXWL_MOUNT_SOURCE_DEVICE && degrees != CXWL_TOF_MOUNT_UNKNOWN)
+                return CXWL_DEPTH_UNAVAILABLE;
+            const auto device = sdk.controller->deviceProfile();
+            const auto key = TofMountStore::binding(device.serial, device.identity());
+            return TofMountStore::save(sdk.controller->deviceStorePath(), key, degrees)
+                ? CXWL_DEPTH_OK : CXWL_DEPTH_UNAVAILABLE;
+        });
+    });
+}
+
+CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_ConfigureStreams(
+    CxwlDepthSession *session, const CxwlDepthStreamOptions *options)
+{
+    return publicCall(__func__, [&] {
+        return withSession(session, [&](CxwlDepthSession &sdk) -> CxwlDepthResult {
+            if (!options || options->size < sizeof(*options) || options->motion_profile > CXWL_MOTION_IMU
+                || options->queue_batches > 256) return CXWL_DEPTH_INVALID_ARGUMENT;
+            const auto *scheme = RvDtofCandidates::schemeForSdkMode(options->mode);
+            if (!scheme) return CXWL_DEPTH_INVALID_ARGUMENT;
+            if (!sdk.controller->userStopped() || sdk.busy()) return CXWL_DEPTH_BUSY;
+            if (options->tof_index != 0) return CXWL_DEPTH_UNAVAILABLE;
+            CxwlDepthDeviceCapabilities caps{};
+            const auto result = selectedCapabilities(sdk, caps);
+            if (result != CXWL_DEPTH_OK) return result;
+            const bool imu = options->motion_profile == CXWL_MOTION_IMU;
+            if (!DeviceProfiles::supports(caps, options->mode, options->tof_index, imu)
+                || (imu && qEnvironmentVariable("CXWL_DEPTH_RGB_TOF_SYNC", "off") != "off"))
+                return CXWL_DEPTH_UNAVAILABLE;
+            sdk.controller->selectImagingScheme(QLatin1String(scheme->name));
+            if (modeOf(*sdk.controller) != options->mode) return CXWL_DEPTH_UNAVAILABLE;
+            sdk.controller->motion().configure(options->motion_profile, options->queue_batches);
+            sdk.error.clear();
+            return CXWL_DEPTH_OK;
+        });
+    });
+}
+
 CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_SetMode(CxwlDepthSession *session, uint32_t mode)
 {
     return publicCall(__func__, [&]() -> CxwlDepthResult {
@@ -1026,6 +1154,14 @@ CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_SetMode(CxwlDepthSession *session, uin
         if (!scheme) return CXWL_DEPTH_INVALID_ARGUMENT;
         if (sdk.controller->deviceProfile().id.isEmpty()) return CXWL_DEPTH_DEVICE_NOT_FOUND;
         if (sdk.busy()) return CXWL_DEPTH_BUSY;
+        if (const auto *active = sdk.controller->captureCapabilities()) {
+            if (!DeviceProfiles::supports(*active, mode, 0, sdk.controller->motion().enabled()))
+                return CXWL_DEPTH_UNAVAILABLE;
+        } else if (sdk.controller->motion().enabled()) {
+            CxwlDepthDeviceCapabilities caps{};
+            if (selectedCapabilities(sdk, caps) != CXWL_DEPTH_OK || !DeviceProfiles::supports(caps, mode, 0, true))
+                return CXWL_DEPTH_UNAVAILABLE;
+        }
         sdk.error.clear();
         sdk.controller->selectImagingScheme(QLatin1String(scheme->name));
         return modeOf(*sdk.controller) == mode ? CXWL_DEPTH_OK : CXWL_DEPTH_UNAVAILABLE;
@@ -1040,6 +1176,7 @@ CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Start(CxwlDepthSession *session)
     return withSession(session, [](CxwlDepthSession &sdk) {
         if (sdk.busy() || sdk.controller->waitingForReconnect()) return CXWL_DEPTH_BUSY;
         if (!sdk.controller->deviceProfile().ready()) return CXWL_DEPTH_DEVICE_NOT_FOUND;
+        if (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY") == "1") return CXWL_DEPTH_UNAVAILABLE;
         // A repeated Start must not clear the current frames or replace the capture.
         // Reconnect is the explicit request to start a new generation.
         if (!sdk.controller->userStopped())
@@ -1076,6 +1213,7 @@ CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_Reconnect(CxwlDepthSession *session)
     return withSession(session, [](CxwlDepthSession &sdk) {
         if (!sdk.controller->deviceProfile().ready()) return CXWL_DEPTH_DEVICE_NOT_FOUND;
         if (sdk.busy()) return CXWL_DEPTH_BUSY;
+        if (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY") == "1") return CXWL_DEPTH_UNAVAILABLE;
         sdk.error.clear();
         sdk.repairDevice.clear();
         sdk.boardFilesRequired = false;
@@ -1242,6 +1380,273 @@ CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_ListSavedDevices(CxwlDepthDeviceManage
     });
 }
 
+namespace {
+struct AttachmentScan {
+    QJsonArray rows;
+    QMap<QString,DeviceService::Identity> identities;
+    QMap<QString,RvDeviceProfile> available;
+};
+AttachmentScan scanAttachments()
+{
+    AttachmentScan result;
+    QMap<QString,int> seen;
+    QMap<QString,int> usbCount;
+    const auto endpoints=DeviceService::attached();
+    for(const auto &endpoint:endpoints) ++usbCount[endpoint.serial];
+    for(const auto &endpoint:endpoints) {
+        QJsonObject row{{"usb_serial",endpoint.serial},{"adapter",endpoint.adapter},
+                        {"verified",false},{"selectable",false},{"status","unverified"}};
+        try {
+            const auto identity=DeviceService::inspectEndpoint(endpoint);
+            if(identity.product.isEmpty()) {
+                row["status"]="legacy_cx2";
+            } else {
+                row=identity.product;
+                const QString sn=row["public_sn"].toString();
+                ++seen[sn];
+                auto device=DeviceService::profile(identity,{});
+                result.available[sn]=device;
+                result.identities[sn]=identity;
+                row["device_id"]=QString::fromLatin1(managedId(device));
+                row["active"]=identity.active;
+                row["status"]=identity.active?"in_use":"ready";
+                row["selectable"]=!identity.active;
+            }
+        } catch(const std::exception &error) {
+            // An unverified peer may not supply an S/N or a device ID.
+#ifdef CX101_TRANSPORT_TEST
+            row["test_error"]=QString::fromUtf8(error.what());
+#else
+            (void)error;
+#endif
+        }
+        result.rows.append(row);
+    }
+    for(qsizetype n=0;n<result.rows.size();++n) {
+        auto row=result.rows.at(n).toObject();
+        const auto sn=row.value("public_sn").toString();
+        if(usbCount.value(row["usb_serial"].toString())>1 || seen.value(sn)>1) {
+            row["selectable"]=false;
+            row["status"]="conflict";
+        }
+        if(!row["selectable"].toBool()) {
+            result.available.remove(sn);
+            result.identities.remove(sn);
+            row.remove("device_id");
+        }
+        result.rows[n]=row;
+    }
+    return result;
+}
+
+bool sameProduct(const RvDeviceProfile &expected,const RvDeviceProfile &now)
+{
+    return expected.ready() && now.ready() && expected.serial==now.serial
+        && expected.serviceInstance==now.serviceInstance && !expected.attachedProduct.isEmpty()
+        && expected.attachedProduct==now.attachedProduct;
+}
+
+CxwlDepthResult selectProduct(CxwlDepthDeviceManager &m, const QString &sn, const QString &scanId)
+{
+    if (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY") == "1") return CXWL_DEPTH_UNAVAILABLE;
+    if (m.attachmentId.isEmpty() || m.attachmentId != scanId
+        || m.attachmentStop != m.sdk->controller->stopRevision() || !m.attachments.contains(sn))
+        return CXWL_DEPTH_DEVICE_NOT_FOUND;
+    const auto expected = m.attachments.value(sn);
+    m.attachmentId.clear();
+    m.attachments.clear();
+    const auto now = scanAttachments().available.value(sn);
+    if (!sameProduct(expected, now)) return CXWL_DEPTH_DEVICE_NOT_FOUND;
+    return m.sdk->controller->selectAttachedProfile(now) ? CXWL_DEPTH_OK : CXWL_DEPTH_BUSY;
+}
+}
+
+CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_ListAttachedDevicesAlloc(
+    CxwlDepthDeviceManager *manager, char **json_utf8, uint32_t *byte_count)
+{
+    if(json_utf8) *json_utf8=nullptr;
+    if(byte_count) *byte_count=0;
+    return publicCall(__func__, [&]() -> CxwlDepthResult {
+        if(!json_utf8 || !byte_count) return CXWL_DEPTH_INVALID_ARGUMENT;
+        return withManager(manager,[&](CxwlDepthDeviceManager &m) -> CxwlDepthResult {
+            if(!idleManager(m) || m.maintaining() || m.recovering()) return CXWL_DEPTH_BUSY;
+            m.attachmentId.clear();
+            m.attachments.clear();
+            if(qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")=="1") return CXWL_DEPTH_UNAVAILABLE;
+            auto scan=scanAttachments();
+            const auto id=QUuid::createUuid().toString(QUuid::Id128);
+            const auto result=allocateJson(QJsonDocument(QJsonObject{{"scan_id",id},{"devices",scan.rows}}),
+                                           json_utf8,byte_count);
+            if(result==CXWL_DEPTH_OK) {
+                m.attachmentId=id;
+                m.attachments=std::move(scan.available);
+                m.attachmentStop=m.sdk->controller->stopRevision();
+            }
+            return result;
+        });
+    });
+}
+
+CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_QueryFirmwareAlloc(
+    CxwlDepthDeviceManager *manager,const char *sn_utf8,const char *scan_id_utf8,uint32_t flags,
+    char **json_utf8,uint32_t *byte_count)
+{
+    if(json_utf8) *json_utf8=nullptr;
+    if(byte_count) *byte_count=0;
+    return publicCall(__func__, [&]() -> CxwlDepthResult {
+        if(!json_utf8 || !byte_count || !sn_utf8 || !scan_id_utf8 || !*scan_id_utf8
+           || (flags!=0 && flags!=CXWL_DEPTH_FIRMWARE_REQUIRE_BUILD)) return CXWL_DEPTH_INVALID_ARGUMENT;
+        const auto sn=DeviceService::Product::normalize(QString::fromUtf8(sn_utf8));
+        if(sn.isEmpty()) return CXWL_DEPTH_INVALID_ARGUMENT;
+        return withManager(manager,[&](CxwlDepthDeviceManager &m) -> CxwlDepthResult {
+            if(!idleManager(m) || m.maintaining() || m.recovering()) return CXWL_DEPTH_BUSY;
+            if(qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")=="1") return CXWL_DEPTH_UNAVAILABLE;
+            if(m.attachmentId.isEmpty() || m.attachmentId!=QString::fromUtf8(scan_id_utf8)
+               || m.attachmentStop!=m.sdk->controller->stopRevision() || !m.attachments.contains(sn))
+                return CXWL_DEPTH_DEVICE_NOT_FOUND;
+            const auto fresh=scanAttachments();
+            const auto device=fresh.available.value(sn);
+            if(!sameProduct(m.attachments.value(sn),device)) {
+                m.attachmentId.clear();
+                m.attachments.clear();
+                return CXWL_DEPTH_DEVICE_NOT_FOUND;
+            }
+            const auto current=fresh.identities.value(sn);
+            auto info=current.product;
+            const auto version=info["version"].toString();
+            static const QRegularExpression validVersion(QStringLiteral("\\A[A-Za-z0-9._+-]{1,128}\\z"));
+            if(!validVersion.match(version).hasMatch()) return CXWL_DEPTH_UNAVAILABLE;
+            info["device_id"]=QString::fromLatin1(managedId(device));
+            info["service_version"]=version;
+            info["image_build"]=QJsonValue(QJsonValue::Null);
+            info["build_verified"]=false;
+            if(flags==CXWL_DEPTH_FIRMWARE_REQUIRE_BUILD) {
+                try {
+                    info["image_build"]=DeviceService::inspectFirmwareBuild(current);
+                    info["build_verified"]=true;
+                } catch(const std::runtime_error &) {
+                    m.attachmentId.clear();
+                    m.attachments.clear();
+                    return CXWL_DEPTH_UNAVAILABLE;
+                }
+            }
+            return allocateJson(QJsonDocument(info),json_utf8,byte_count);
+        });
+    });
+}
+
+CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_OpenSelectedDevice(
+    CxwlDepthDeviceManager *manager, const char *identifier, const char *scanId, CxwlDepthSession **session)
+{
+    if (session) *session = nullptr;
+    return publicCall(__func__, [&]() -> CxwlDepthResult {
+        if (!session || !identifier || !*identifier || (scanId && !*scanId)) return CXWL_DEPTH_INVALID_ARGUMENT;
+        return withManager(manager, [&](CxwlDepthDeviceManager &m) -> CxwlDepthResult {
+            if (!idleManager(m) || m.maintaining() || m.recovering()) return CXWL_DEPTH_BUSY;
+            auto &sdk = *m.sdk;
+            if (scanId) {
+                const auto sn = DeviceService::Product::normalize(QString::fromUtf8(identifier));
+                if (sn.isEmpty()) return CXWL_DEPTH_INVALID_ARGUMENT;
+                const auto result = selectProduct(m, sn, QString::fromUtf8(scanId));
+                if (result != CXWL_DEPTH_OK) return result;
+            } else {
+                const RvDeviceStore store(sdk.controller->deviceStorePath());
+                RvDeviceProfile selected;
+                for (const auto &device : store.profiles()) {
+                    if (managedId(device) != identifier) continue;
+                    if (!device.ready() || !selected.id.isEmpty()) return CXWL_DEPTH_DEVICE_NOT_FOUND;
+                    selected = device;
+                }
+                if (selected.id.isEmpty() || !sdk.controller->selectDevice(selected.id)
+                    || sdk.controller->deviceProfile().json() != selected.json())
+                    return CXWL_DEPTH_DEVICE_NOT_FOUND;
+                if (sdk.controller->property("rvReleaseUnconfirmed").toBool()) {
+                    if (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY") == "1") return CXWL_DEPTH_UNAVAILABLE;
+                    if (DeviceService::Transport::verified(selected).active) return CXWL_DEPTH_UNAVAILABLE;
+                }
+            }
+            // A fresh CX3 selection already requires an idle, verified HELLO.
+            // Never carry another session's release error into this idle session.
+            sdk.controller->setProperty("rvReleaseUnconfirmed", false);
+            prepareManagedSession(sdk, RvDtofCandidates::ImagingSchemes[0], false, CXWL_DEPTH_TARGET_SAVED, 0);
+            *session = m.sdk.get();
+            publishSession(*session);
+            return CXWL_DEPTH_OK;
+        });
+    });
+}
+
+CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_ConnectByProductSn(
+    CxwlDepthDeviceManager *manager, const char *sn_utf8, const char *scan_id_utf8, uint32_t mode,
+    CxwlDepthFrameCallback frame, CxwlDepthEventCallback event, void *user, CxwlDepthSession **session)
+{
+    if(session) *session=nullptr;
+    return publicCall(__func__, [&]() -> CxwlDepthResult {
+        if(!session || !sn_utf8 || !scan_id_utf8 || !*scan_id_utf8) return CXWL_DEPTH_INVALID_ARGUMENT;
+        const auto sn=DeviceService::Product::normalize(QString::fromUtf8(sn_utf8));
+        const auto *scheme=RvDtofCandidates::schemeForSdkMode(mode);
+        if(!scheme || sn.isEmpty()) return CXWL_DEPTH_INVALID_ARGUMENT;
+        return withManager(manager,[&](CxwlDepthDeviceManager &m) -> CxwlDepthResult {
+            if(!idleManager(m) || m.maintaining() || m.recovering()) return CXWL_DEPTH_BUSY;
+            const auto selected = selectProduct(m, sn, QString::fromUtf8(scan_id_utf8));
+            if (selected != CXWL_DEPTH_OK) return selected;
+            beginManagedConnection(*m.sdk,*scheme,frame,event,user,CXWL_DEPTH_TARGET_SAVED,0);
+            *session=m.sdk.get();
+            publishSession(*session);
+            return CXWL_DEPTH_OK;
+        });
+    });
+}
+
+CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_ApplyDualGreen(
+    CxwlDepthDeviceManager *manager, const char *sn_utf8, const char *scan_id_utf8, uint32_t operation)
+{
+    return publicCall(__func__, [&]() -> CxwlDepthResult {
+        if (!sn_utf8 || !scan_id_utf8 || !*scan_id_utf8 ||
+            (operation!=CXWL_DEPTH_RGB_MEASURE && operation!=CXWL_DEPTH_RGB_RESTORE_FACTORY))
+            return CXWL_DEPTH_INVALID_ARGUMENT;
+        const auto sn=DeviceService::Product::normalize(QString::fromUtf8(sn_utf8));
+        if (sn.isEmpty()) return CXWL_DEPTH_INVALID_ARGUMENT;
+        return withManager(manager,[&](CxwlDepthDeviceManager &m) -> CxwlDepthResult {
+            if (!idleManager(m) || m.maintaining() || m.recovering()) return CXWL_DEPTH_BUSY;
+            if (qEnvironmentVariable("RV_TEST_OFFLINE_ONLY")=="1") return CXWL_DEPTH_UNAVAILABLE;
+            auto *controller=m.sdk->controller.get();
+            if (m.attachmentId!=QString::fromUtf8(scan_id_utf8)
+                || m.attachmentStop!=controller->stopRevision() || !m.attachments.contains(sn))
+                return CXWL_DEPTH_DEVICE_NOT_FOUND;
+            const auto expected=m.attachments.value(sn);
+            m.attachmentId.clear();
+            m.attachments.clear();
+            const auto now=scanAttachments().available.value(sn);
+            if (!sameProduct(expected,now)) return CXWL_DEPTH_DEVICE_NOT_FOUND;
+            if (!now.attachedProduct["dual_green"].toBool()) return CXWL_DEPTH_UNAVAILABLE;
+            const auto revision=RvDeviceStore(controller->deviceStorePath()).revision();
+            if (!controller->beginBoardFileOperation()) return CXWL_DEPTH_BUSY;
+            m.maintenance={{"state","running"},{"kind","dual_green"}};
+            m.launch(now,revision,operation==CXWL_DEPTH_RGB_MEASURE?"MEASURE":"FACTORY");
+            m.event(CXWL_DEPTH_EVENT_MAINTENANCE_CHANGED);
+            return CXWL_DEPTH_OK;
+        });
+    });
+}
+
+CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_GetProductInfoAlloc(
+    CxwlDepthSession *session, char **json_utf8, uint32_t *byte_count)
+{
+    if(json_utf8) *json_utf8=nullptr;
+    if(byte_count) *byte_count=0;
+    return publicCall(__func__, [&]() -> CxwlDepthResult {
+        if(!json_utf8 || !byte_count) return CXWL_DEPTH_INVALID_ARGUMENT;
+        return withSession(session,[&](CxwlDepthSession &sdk) -> CxwlDepthResult {
+            const auto device=sdk.controller->deviceProfile();
+            if(device.attachedProduct.isEmpty()) return CXWL_DEPTH_UNAVAILABLE;
+            auto info=device.attachedProduct;
+            info["device_id"]=QString::fromLatin1(managedId(device));
+            return allocateJson(QJsonDocument(info),json_utf8,byte_count);
+        },true);
+    });
+}
+
 CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_ListSavedDevicesAlloc(CxwlDepthDeviceManager *manager, char **json_utf8, uint32_t *byte_count)
 {
     if (json_utf8) *json_utf8 = nullptr;
@@ -1258,6 +1663,25 @@ RvDeviceProfile findManagedDevice(const RvDeviceStore &store, const char *id)
     for (const auto &device : store.profiles())
         if (managedId(device) == id) return device;
     return {};
+}
+
+// Management may also use a verified, one-use CX3 scan without writing to the CX2 registry.
+RvDeviceProfile operationTarget(CxwlDepthDeviceManager &entry,const RvDeviceStore &store,const char *id)
+{
+    const auto saved = findManagedDevice(store,id);
+    if (entry.attachmentId.isEmpty() || entry.attachmentStop != entry.sdk->controller->stopRevision())
+        return saved;
+    for (auto it=entry.attachments.cbegin(); it!=entry.attachments.cend(); ++it) {
+        if (managedId(it.value()) != id) continue;
+        if (saved.ready() || !it->attachedProduct["maintenance"].toBool()) return {};
+        const auto expected = it.value();
+        const auto sn = it.key();
+        entry.attachmentId.clear();
+        entry.attachments.clear();
+        const auto now = scanAttachments().available.value(sn);
+        return sameProduct(expected,now) ? now : RvDeviceProfile{};
+    }
+    return saved;
 }
 }
 
@@ -1369,11 +1793,14 @@ CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_MaintainBoardFiles(CxwlDepthDeviceMana
         if (!idleManager(entry)) return CXWL_DEPTH_BUSY;
         auto *controller = entry.sdk->controller.get();
         const RvDeviceStore store(controller->deviceStorePath());
-        const auto device = findManagedDevice(store, id);
+        const auto device = operationTarget(entry,store,id);
         if (!device.ready()) return CXWL_DEPTH_DEVICE_NOT_FOUND;
-        if (operation == CXWL_DEPTH_BOARD_REPAIR && entry.sdk->boardFilesRequired
-            && (entry.sdk->repairDevice != id || device.id != store.activeId()
-                || device.json() != controller->deviceProfile().json())) return CXWL_DEPTH_DEVICE_NOT_FOUND;
+        if (operation == CXWL_DEPTH_BOARD_REPAIR && entry.sdk->boardFilesRequired) {
+            if (entry.sdk->repairDevice != id) return CXWL_DEPTH_DEVICE_NOT_FOUND;
+            if (device.attachedProduct.isEmpty()
+                && (device.id != store.activeId() || device.json() != controller->deviceProfile().json()))
+                return CXWL_DEPTH_DEVICE_NOT_FOUND;
+        }
         if (!controller->beginBoardFileOperation()) return CXWL_DEPTH_BUSY;
         entry.maintenance={{"state","running"}};
         entry.launch(device,store.revision(),operation==CXWL_DEPTH_BOARD_MAINTENANCE?"MAINTAIN":"REPAIR");
@@ -1394,7 +1821,7 @@ CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_RecoverDevice(CxwlDepthDeviceManager *
             if (!idleManager(entry)) return CXWL_DEPTH_BUSY;
             auto *controller = entry.sdk->controller.get();
             const RvDeviceStore store(controller->deviceStorePath());
-            const auto device = findManagedDevice(store, id);
+            const auto device = operationTarget(entry,store,id);
             if (!device.ready()) return CXWL_DEPTH_DEVICE_NOT_FOUND;
             if(!controller->beginBoardFileOperation())return CXWL_DEPTH_BUSY;
             entry.recovery={{"state","running"}};
@@ -1527,5 +1954,74 @@ CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_FreeJson(char *json_utf8)
         if (!jsonAllocations.erase(json_utf8)) return CXWL_DEPTH_INVALID_ARGUMENT;
         delete[] json_utf8;
         return CXWL_DEPTH_OK;
+    });
+}
+
+CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_GetMotionCapabilities(
+    CxwlDepthSession *session, CxwlDepthMotionCapabilities *out)
+{
+    return publicCall(__func__, [&] {
+        return withSession(session, [&](CxwlDepthSession &sdk) -> CxwlDepthResult {
+            if (!out) return CXWL_DEPTH_INVALID_ARGUMENT;
+            if (out->size < sizeof(*out)) return CXWL_DEPTH_BUFFER_TOO_SMALL;
+            CxwlDepthDeviceCapabilities caps{};
+            const auto status = selectedCapabilities(sdk, caps);
+            if (status != CXWL_DEPTH_OK) return status;
+            CxwlDepthMotionCapabilities result{};
+            if (caps.imu_count) {
+                result.protocol_version=1;
+                result.imu_modes=caps.imu_modes;
+                result.axes=6; result.tick_bits=24; result.batch_capacity=RvImu::count;
+                result.accel_range_g=2; result.gyro_range_dps=250;
+                result.accel_si_per_lsb=RvImu::accelScale;
+                result.gyro_si_per_lsb=RvImu::gyroScale;
+            }
+            return outputStruct(out,result);
+        });
+    });
+}
+
+CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_SetMotionOptions(
+    CxwlDepthSession *session, const CxwlDepthMotionOptions *options)
+{
+    return publicCall(__func__, [&] {
+        return withSession(session, [&](CxwlDepthSession &sdk) -> CxwlDepthResult {
+            if (!options || options->size<sizeof(*options) || options->reserved ||
+                options->profile>CXWL_MOTION_IMU || options->queue_batches>256)
+                return CXWL_DEPTH_INVALID_ARGUMENT;
+            if (sdk.busy() || !sdk.controller->userStopped()) return CXWL_DEPTH_BUSY;
+            if (options->profile==CXWL_MOTION_IMU) {
+                CxwlDepthDeviceCapabilities caps{};
+                const auto status = selectedCapabilities(sdk, caps);
+                if (status != CXWL_DEPTH_OK) return status;
+                if (!DeviceProfiles::supports(caps, modeOf(*sdk.controller), 0, true)
+                    || qEnvironmentVariable("CXWL_DEPTH_RGB_TOF_SYNC", "off") != "off")
+                    return CXWL_DEPTH_UNAVAILABLE;
+            }
+            sdk.controller->motion().configure(options->profile,options->queue_batches);
+            return CXWL_DEPTH_OK;
+        });
+    });
+}
+
+CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_SubscribeImu(
+    CxwlDepthSession *session, CxwlDepthImuCallback callback, void *user)
+{
+    return publicCall(__func__, [&] {
+        return withSession(session, [&](CxwlDepthSession &sdk) {
+            sdk.onImu=callback;
+            sdk.imuUser=callback?user:nullptr;
+            return CXWL_DEPTH_OK;
+        });
+    });
+}
+
+CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_GetMotionStatus(
+    CxwlDepthSession *session, CxwlDepthMotionStatus *out)
+{
+    return publicCall(__func__, [&] {
+        return withSession(session, [&](CxwlDepthSession &sdk) {
+            return outputStruct(out,sdk.controller->motion().status());
+        },true);
     });
 }

@@ -8,6 +8,9 @@ from urllib.parse import unquote
 
 def verify(root):
     manifest=json.loads((root/'sdk-manifest.json').read_text(encoding='utf-8'))
+    if manifest.get('audience') == 'customer':
+        from customer_sdk import audit
+        return audit(root)
     checked=0
     for name,digest in manifest['sha256'].items():
         path=(root/name).resolve()
@@ -31,7 +34,13 @@ def verify(root):
     sdk=root/'SDK/bin'
     launchers=list((root/'Example/bin').glob('*.exe'))
     has_registration = manifest.get('package_revision', 0) >= 5
-    assert len(launchers)==(9 if has_registration else 8) and not list((root/'Example/bin').glob('*.dll'))
+    names = {'QuickStart','CppQuickStart','ThreadedCapture','Quality','PointCloud','DeviceManagement','Viewer','SelfTest'}
+    if has_registration:
+        names.add('RgbdOverlay')
+    if 'CxwlDepth_SubscribeImu' in (root/'SDK/include/DepthSdk.h').read_text(encoding='utf-8'):
+        names.update(('Imu','CppImu'))
+    assert {f.name for f in launchers} == {'CxwlDepth'+name+'.exe' for name in names}
+    assert not list((root/'Example/bin').glob('*.dll'))
     if has_registration:
         assert (root/'Example/bin/CxwlDepthRgbdOverlay.exe') in launchers
         for name in ('rgb_intrinsics.json', 'tof_to_rgb.json'):

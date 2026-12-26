@@ -1,1 +1,2 @@
-* -text
+# Keep existing LF and CRLF bytes. Check trailing whitespace before the line break.
+* -text whitespace=cr-at-eol

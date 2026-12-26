@@ -4,6 +4,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QPointF>
 #include <QtCore/QRectF>
+#include <QtCore/QSettings>
 #include <QtGui/QImage>
 #include <QtGui/QPainter>
 #include <QtWidgets/QComboBox>
@@ -32,6 +33,25 @@ inline bool updateCaptureButtons(const DepthSdkClient *session, QPushButton &sta
     stop.setEnabled(available && !session->stopping() && (!stopped || connecting));
     reconnect.setEnabled(canReconnect);
     return canReconnect;
+}
+
+// Preview adjustments are scoped to one camera and one physical assembly.
+// A display preference never becomes a mounting angle or an extrinsic.
+inline bool updateTofAngle(const QJsonObject &metadata, const QString &base,
+                          QString &activeKey, int &angle)
+{
+    const int reported = metadata.value("tof_mount_degrees").toInt(CXWL_TOF_MOUNT_UNKNOWN);
+    const int mount = reported == CXWL_TOF_MOUNT_0 || reported == CXWL_TOF_MOUNT_90
+        ? reported : CXWL_TOF_MOUNT_UNKNOWN;
+    const QString device = metadata.value("viewer_device_id").toString();
+    const auto key = device.isEmpty() ? base : base + "ByDevice/" + device + "/" + QString::number(mount);
+    if (key == activeKey) return false;
+    activeKey = key;
+    const int initial = mount == CXWL_TOF_MOUNT_90 ? 90 : 0;
+    bool valid = false;
+    const int saved = QSettings().value(key, initial).toInt(&valid);
+    angle = valid && saved >= 0 && saved < 360 ? saved : initial;
+    return true;
 }
 
 inline int normalizedRotation(int degrees)

@@ -1,6 +1,6 @@
 /* QuickStart: connect and print both stream sizes; optionally reconnect once.
  * Requires a camera or a ready saved device. Expected exit code: 0.
- * 用法 / Usage: CxwlDepthQuickStart [board|high] [--reconnect]
+ * 用法 / Usage: CxwlDepthQuickStart [board|high] [--reconnect] [--sn SN]
  * All SDK calls stay on this thread; no Qt development environment is needed. */
 #include "DepthSdk.h"
 #include "SampleSupport.h"
@@ -38,22 +38,26 @@ int main(int argc, char **argv)
     sample_console();
     uint32_t mode = CXWL_DEPTH_BOARD;
     int have_mode = 0, reconnect = 0;
+    const char *sn = NULL;
     for (int i = 1; i < argc; ++i) {
-        if (!reconnect && !strcmp(argv[i], "--reconnect")) {
+        if (!sn && !strcmp(argv[i], "--sn") && i + 1 < argc && *argv[i + 1]) {
+            sn = argv[++i];
+        } else if (!reconnect && !strcmp(argv[i], "--reconnect")) {
             reconnect = 1;
         } else if (!have_mode && (!strcmp(argv[i], "board") || !strcmp(argv[i], "high"))) {
             have_mode = 1;
             mode = !strcmp(argv[i], "high") ? CXWL_DEPTH_BOARD_HIGH_ACCURACY : CXWL_DEPTH_BOARD;
         } else {
-            fputs("用法 / Usage: CxwlDepthQuickStart [board|high] [--reconnect]\n", stderr);
+            fputs("用法 / Usage: CxwlDepthQuickStart [board|high] [--reconnect] [--sn SN]\n", stderr);
             return 2;
         }
     }
     if (!sample_logging()) return 1;
     Capture capture = {0};
+    CxwlDepthDeviceManager *manager = NULL;
     CxwlDepthSession *session = NULL;
-    CxwlDepthResult r = CxwlDepth_Connect(mode, on_frame, NULL, &capture, &session);
-    if (r) { sample_failure(NULL, "Connect", r); return 1; }
+    CxwlDepthResult r = sample_connect(&manager, sn, mode, on_frame, NULL, &capture, &session);
+    if (r) { sample_failure(NULL, "Connect", r); sample_close_manager(&manager); return 1; }
     int success = wait_frames(session, &capture);
     if (success && reconnect) {
         capture.video_received = capture.depth_received = 0;
@@ -61,6 +65,6 @@ int main(int argc, char **argv)
         if (r) { sample_failure(session, "Reconnect", r); success = 0; }
         else success = wait_frames(session, &capture);
     }
-    if (!sample_disconnect(&session)) success = 0;
+    if (!sample_disconnect(&session) || !sample_close_manager(&manager)) success = 0;
     return success ? 0 : 1;
 }

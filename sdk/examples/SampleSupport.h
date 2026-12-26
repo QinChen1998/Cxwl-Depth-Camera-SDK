@@ -3,6 +3,7 @@
 #ifndef CXWL_SAMPLE_SUPPORT_H
 #define CXWL_SAMPLE_SUPPORT_H
 #include <DepthSdk.h>
+#include "SampleJson.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -123,6 +124,76 @@ static int sample_close_manager(CxwlDepthDeviceManager **manager)
     if (r) { sample_failure(NULL, "CloseDeviceManager", r); return 0; }
     *manager = NULL;
     return 1;
+}
+static inline CxwlDepthResult sample_scan_token(CxwlDepthDeviceManager *manager, char token[33])
+{
+    char *snapshot = NULL;
+    uint32_t bytes = 0;
+    CxwlDepthResult r = CxwlDepth_ListAttachedDevicesAlloc(manager, &snapshot, &bytes);
+    if (r) return r;
+    const int scanned = sample_scan_id(snapshot, token);
+    CxwlDepth_FreeJson(snapshot);
+    return scanned ? CXWL_DEPTH_OK : CXWL_DEPTH_DEVICE_NOT_FOUND;
+}
+static inline CxwlDepthResult sample_open_selected(CxwlDepthDeviceManager *manager, int by_sn,
+    const char *identifier, CxwlDepthSession **session)
+{
+    char token[33];
+    if (by_sn) {
+        CxwlDepthResult r = sample_scan_token(manager, token);
+        if (r) return r;
+    }
+    return CxwlDepth_OpenSelectedDevice(manager, identifier, by_sn ? token : NULL, session);
+}
+/* An application can use its own absolute device-store path. Only the saved
+ * camera is allowed when the examples opt into a separate store. */
+static inline const char *sample_store(void)
+{
+#ifdef _WIN32
+    static char utf8[32768 * 3];
+    wchar_t path[32768];
+    SetLastError(ERROR_SUCCESS);
+    DWORD n = GetEnvironmentVariableW(L"CXWL_DEPTH_SAMPLE_STORE", path, 32768);
+    if (!n) return GetLastError() == ERROR_ENVVAR_NOT_FOUND ? NULL : "";
+    if (n >= 32768 || !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, -1,
+                                         utf8, sizeof utf8, NULL, NULL)) return "";
+    return utf8;
+#else
+    return getenv("CXWL_DEPTH_SAMPLE_STORE");
+#endif
+}
+
+static inline CxwlDepthConnectOptions sample_saved_options(uint32_t mode, const char *store)
+{
+    CxwlDepthConnectOptions options = {0};
+    options.size = sizeof(options);
+    options.abi_version = CXWL_DEPTH_ABI_VERSION;
+    options.mode = mode;
+    options.target = CXWL_DEPTH_TARGET_SAVED;
+    options.policy = CXWL_DEPTH_CONNECT_SAVED_ONLY;
+    options.device_store_utf8 = store;
+    return options;
+}
+
+/* Only an explicit product S/N uses CX3. Never try a saved camera after a failed scan.
+ * The caller owns the manager on this thread until the capture session has closed. */
+static inline CxwlDepthResult sample_connect(CxwlDepthDeviceManager **manager, const char *sn,
+    uint32_t mode, CxwlDepthFrameCallback frame, CxwlDepthEventCallback event, void *user,
+    CxwlDepthSession **session)
+{
+    if (!sn) {
+        const char *store = sample_store();
+        if (!store) return CxwlDepth_Connect(mode, frame, event, user, session);
+        CxwlDepthConnectOptions options = sample_saved_options(mode, store);
+        return CxwlDepth_ConnectWithOptions(&options, frame, event, user, session);
+    }
+    if (!*sn) return CXWL_DEPTH_INVALID_ARGUMENT;
+    CxwlDepthResult r = CxwlDepth_OpenDeviceManager(NULL, NULL, NULL, manager);
+    if (r) return r;
+    char token[33];
+    r = sample_scan_token(*manager, token);
+    if (r) return r;
+    return CxwlDepth_ConnectByProductSn(*manager, sn, token, mode, frame, event, user, session);
 }
 static int sample_poll_status(CxwlDepthSession *session, CxwlDepthSessionStatus *status)
 {

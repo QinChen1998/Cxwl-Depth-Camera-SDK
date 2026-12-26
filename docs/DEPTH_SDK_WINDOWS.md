@@ -1,8 +1,10 @@
-# CXWL Depth Camera SDK 3.1.2 · Windows x64
+# CXWL Depth Camera SDK 3.2.0 · Windows x64
 
-本版使用 SDK 3.1.2、ABI v3，配套预装 `1.0.0-preview.3-usb-direct` 服务的相机。SDK 经 USB RNDIS 网卡使用 CX2 TCP 8943。
+3.2.0 支持 RV1103 的 0°、90° 和可选 IMU 装配。按[设备能力与 ToF 安装角度](sdk/device_profiles.md)选机配置。[六轴 IMU](sdk/motion.md) 默认关闭，原有双流应用可继续使用。
 
-C/C++ 共用一个 DLL、导入库和 ABI v3。C++ 可使用 DepthSdk.hpp 的辅助类型。SDK 3.1.2 提供 46 个公开函数以及 8×8、16×16、48×32 米制深度和原视频回调。每个进程使用一个采集会话。调用 `CxwlDepth_Connect` 或 `CxwlDepth_SetMode` 时传入相应 SDK 模式常量。 [六档模式值与厂商测距范围](sdk/specifications.md#原生深度档位与测距范围) · [API 参考](DEPTH_SDK_API_REFERENCE.md)
+在 `Base-Windows-x64.zip` 和 `IMU-Windows-x64.zip` 两种文件名后缀中选择所需版本。解压后按包内 `README.md` 配置 USB 网卡并登记设备。双击 `StartCapture.cmd`，基础版启动 RGB 与 ToF，IMU 适配版启动三流。两版使用相同的 SDK 3.2.0 和 ABI v3。USB 直连相机通过 RNDIS 网卡上的 CX2 TCP 8943 连接，三流还需目标档位支持 IMU。
+
+C/C++ 共用一个 DLL、导入库和 ABI v3。C++ 可使用 DepthSdk.hpp 的辅助类型。SDK 3.2.0 提供 59 个公开函数以及 8×8、16×16、48×32 米制深度和原视频回调。每个进程使用一个采集会话。调用 `CxwlDepth_Connect` 或 `CxwlDepth_SetMode` 时传入相应 SDK 模式常量。 [六档模式值与厂商测距范围](sdk/specifications.md#原生深度档位与测距范围) · [API 参考](DEPTH_SDK_API_REFERENCE.md)
 
 ## 连接与断开
 
@@ -64,7 +66,7 @@ USB 检查结果位于状态 JSON 的 `usb` 对象。检查本身只读。使用
 
 ## 使用 Windows SDK 包
 
-解压后，双击 `Example/bin/CxwlDepthViewer.exe` 可运行图形示例。集成自己的应用时，包含 `SDK/include/DepthSdk.h`，链接 `SDK/lib/CxwlDepthSdk.lib`。
+两版均从包内 `README.md` 开始。首次连接请登记并选择相机，确认 ToF 相对 RGB 的安装角度。双击 `StartCapture.cmd`，基础版启动双流，IMU 适配版启动三流。使用图形界面时，双击 `Example/bin/CxwlDepthViewer.exe` 可运行图形示例。集成自己的应用时，包含 `SDK/include/DepthSdk.h`，链接 `SDK/lib/CxwlDepthSdk.lib`。
 
 将 SDK 的 `SDK/bin` 内容部署到 Windows x64 程序可加载的目录。在 SDK 根目录运行 C 示例，默认采集普通模式。示例收到视频和深度后断开。
 
@@ -88,7 +90,7 @@ cmake --build ../cxwl-example-build --config Release
 
 ## 配套文档
 
-双击包内 `Doc/api/Chinese/index.html` 可离线查询接口。板端标定版本可通过 `CxwlDepth_GetDeviceInfo` 读取。RGB 校正步骤见[独立工具说明](sdk/rgb_lsc.md)。USB 接入说明和诊断脚本随包提供。[测量规格](sdk/specifications.md) · [JSON 字段](sdk/json.md) · [错误处理](sdk/errors.md) · [示例](sdk/examples.md)
+双击包内 `Doc/index.html` 或 `Doc/API_REFERENCE.pdf` 可离线查询接口。板端标定版本可通过 `CxwlDepth_GetDeviceInfo` 读取。RGB 校正步骤见[独立工具说明](sdk/rgb_lsc.md)。USB 接入说明和网卡配置脚本随包提供。[测量规格](sdk/specifications.md) · [JSON 字段](sdk/json.md) · [错误处理](sdk/errors.md) · [示例](sdk/examples.md)
 
 维护者从源码制作 SDK 包时可查阅 [源码与构建材料](SOURCE_DISTRIBUTION.md)。
 

@@ -40,7 +40,7 @@ def build(args):
         section["构建客户应用与样例"] = section["构建客户应用与样例"].replace(
             "[内外参与投影步骤](sdk/registration.md)", "@ref sdk_registration")
         supplements = {
-            "index": "# Linux 深度相机 SDK\n\n使用 C ABI v3 连接预装设备服务的 RV1103 相机。\n\n@ref sdk_usb\n\n@ref sdk_build\n\n@ref sdk_lifecycle\n\n@ref sdk_registration\n",
+            "index": "# Linux 深度相机 SDK\n\n使用 C ABI v3 连接预装设备服务的 RV1103 相机。\n\n@ref sdk_usb\n\n@ref sdk_build\n\n@ref sdk_lifecycle\n\n@ref sdk_device_profiles\n\n@ref sdk_registration\n\n@ref sdk_motion\n",
             "usb": "@page sdk_usb USB 登记、网络与凭据\n\n" + section["接入相机"],
             "build": "@page sdk_build Linux 构建和部署\n\n" + section["构建客户应用与样例"] + "\n\n" + section["校验交付"],
             "examples": "@page sdk_examples C/C++ 示例\n\n" + section["构建客户应用与样例"],

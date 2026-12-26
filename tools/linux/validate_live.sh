@@ -16,8 +16,30 @@ if [[ ! -s $registry ]]; then
     "$examples/CxwlDepthDeviceManagement" connect-usb > "$output/enrollment.private.log" 2>&1
 fi
 test -s "$registry"
+angle=${CXWL_VALIDATION_MOUNT:-}
+profile_args=()
+if [[ -n $angle ]]; then
+    [[ $angle == 0 || $angle == 90 ]]
+    : "${CXWL_DEPTH_USB_SERIAL:?Confirm one USB serial for the mount}"
+    saved=$(python3 -B - "$registry" "$CXWL_DEPTH_USB_SERIAL" "$examples/CxwlDepthDeviceManagement" <<'PY'
+import json, subprocess, sys
+from pathlib import Path
+store = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8-sig"))
+camera, = store["devices"]
+if camera["serial"] != sys.argv[2] or not camera["id"] or store["active"] != camera["id"]:
+    raise SystemExit("The active camera is not the confirmed USB device")
+item, = json.loads(subprocess.check_output([sys.argv[3], "list"]))
+if not item["selected"] or not item["ready"] or not item["id"]:
+    raise SystemExit("No unique, ready SDK device")
+print(item["id"])
+PY
+)
+    "$examples/CxwlDepthDeviceManagement" profile "$saved" "$angle" > "$output/mount.json"
+    "$examples/CxwlDepthDeviceManagement" profile "$saved" > "$output/reopened.json"
+    profile_args=(--expected-tof-mount "$angle")
+fi
 python3 -B -u "$root/tools/validate_sdk_live_outputs.py" --runtime "$stage/SDK/lib" \
-    --registry "$registry" --output "$output/camera" --all-modes --transitions --seconds "$seconds"
+    --registry "$registry" --output "$output/camera" --all-modes --transitions --seconds "$seconds" "${profile_args[@]}"
 
 mkdir "$output/pointcloud"
 "$examples/CxwlDepthPointCloud" -Out "$output/pointcloud" > "$output/pointcloud.log" 2>&1
