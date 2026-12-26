@@ -1,8 +1,14 @@
-# Linux 深度相机 SDK 3.1.2
+# Linux 深度相机 SDK 3.2.0
 
-适用于 Ubuntu 22.04 x86-64 和小端 ARM64，公开 C ABI v3 和 C++17 封装。应用从 ABI v1 或 v2 迁移时，按 `SDK/include/DepthSdk.h` 重新编译。RV1103 相机使用随完整镜像预装的 `1.0.0-preview.3-usb-direct` 服务。本机须有 RNDIS 驱动，主机请求签名使用系统 OpenSSL 3（Ubuntu 的 `libssl3`）。
+3.2.0 支持 RV1103 的 0°、90° 和可选 IMU 装配。按[设备能力与 ToF 安装角度](sdk/device_profiles.md)选机配置。[六轴 IMU](sdk/motion.md) 默认关闭，原有双流应用可继续使用。
+
+适用于 Ubuntu 22.04 x86-64 和小端 ARM64，公开 C ABI v3 和 C++17 封装。应用从 ABI v1 或 v2 迁移时，按 `SDK/include/DepthSdk.h` 重新编译。RV1103 相机需要兼容的预装 USB 服务。三流还需与设备匹配的 IMU 固件和有效的档位能力。本机须有 RNDIS 驱动，主机请求签名使用系统 OpenSSL 3（Ubuntu 的 `libssl3`）。
 
 ## 接入相机
+
+在主机运行 `uname -m`。`x86_64` 选择 `Linux-x86-64.tar.gz` 后缀的包，`aarch64` 选择 `Linux-ARM64.tar.gz` 后缀的包。按数据需求选择 `Base` 或 `IMU`，用 `tar -xzf 文件名.tar.gz` 解压到独立目录，保留共享库符号链接和程序执行权限。登记后从包根目录运行 `./StartCapture.sh ID`，其中 `ID` 为本机登记的 SDK 设备 ID。基础版开启 RGB 和 ToF，IMU 适配版开启三流。
+
+停采后在 `Example/bin` 运行 `./CxwlDepthDeviceManagement profile ID` 查看已登记设备的能力和装配角度。在命令末尾追加 `0`、`90` 或 `clear` 设置或清除本机配置。按整机号选机的构建可用 `profile-sn SN`。旧服务未声明方向时保持未知，直到按实物确认。配有 IMU 且应用需要六轴数据时，运行 `./CxwlDepthImu --id ID` 或 `./CxwlDepthCppImu --id ID`，按整机号选机时用 `--sn SN`。
 
 使用 USB 数据线连接一台相机，确认 Linux 枚举出了它的 USB 网卡。使用机身序列号核对该接口。SDK 将 CX2 TCP 8943 连接绑定到该 USB 网卡，并核对相机回执中的序列号和设备实例标识。
 
@@ -40,12 +46,12 @@ Linux 设备档案与本机主机授权位于 `${XDG_DATA_HOME:-$HOME/.local/sha
 ```bash
 cmake -S Example -B ../cxwl-linux-examples -DCMAKE_BUILD_TYPE=Release
 cmake --build ../cxwl-linux-examples --parallel
-RV_TEST_OFFLINE_ONLY=1 ../cxwl-linux-examples/CxwlDepthSelfTest
+../cxwl-linux-examples/CxwlDepthQuickStart board
 ```
 
-`CxwlDepthQuickStart`、`CxwlDepthCppQuickStart`、`CxwlDepthThreadedCapture`、`CxwlDepthQuality`、`CxwlDepthPointCloud`、`CxwlDepthDeviceManagement`、`CxwlDepthSelfTest` 均提供源码及受验二进制。实机点云示例会生成 `cloud.ply` 与 `depth.pgm`。
+基础版提供 `CxwlDepthQuickStart`、`CxwlDepthCppQuickStart`、`CxwlDepthThreadedCapture`、`CxwlDepthQuality`、`CxwlDepthPointCloud`、`CxwlDepthDeviceManagement` 和 `CxwlDepthRgbdOverlay` 的源码与二进制。点云示例生成 `cloud.ply` 与 `depth.pgm`。IMU 适配版还提供 `CxwlDepthImu` 与 `CxwlDepthCppImu`，执行时传入 `--id ID`，用登记列表中的 SDK 设备 ID 替换 `ID`。两版也可在包根运行 `./StartCapture.sh ID`。
 
-独立的第八个示例 `CxwlDepthRgbdOverlay` 在 x86-64 和 ARM64 均可无桌面运行。以下命令使用随包光学参数，在原始彩色图上叠加有效 ToF 点。第一条可离线验算，第二条使用已选中的相机。标定 JSON 与源码位于 `Example/cpp/RgbdOverlay/`。 [内外参与投影步骤](sdk/registration.md)
+配准示例 `CxwlDepthRgbdOverlay` 在 x86-64 和 ARM64 均可无桌面运行。以下命令使用随包光学参数，在原始彩色图上叠加有效 ToF 点。第一条可离线验算，第二条使用已选中的相机。标定 JSON 与源码位于 `Example/cpp/RgbdOverlay/`。 [内外参与投影步骤](sdk/registration.md)
 
 ```bash
 Example/bin/CxwlDepthRgbdOverlay --project 0,0,1
@@ -88,4 +94,4 @@ ARM64 可原生构建。若使用 x86-64 主机交叉构建，设置 `CXWL_ARM64
 
 ## 校验交付
 
-同一目录内放置 `.tar.gz` 与 `.sha256` 文件。运行 `sha256sum -c <归档名>.sha256`，解压后在包根目录运行 `sha256sum --strict -c SHA256SUMS`。库与示例的验收写在 `Doc/build-validation.json`，RV1103 验收写在 `Doc/device-validation.json`。产品和第三方材料位于 `LICENSE` 与 `Licenses`。
+同一目录内放置 `.tar.gz` 与 `.sha256` 文件。运行 `sha256sum -c <归档名>.sha256`，解压后在包根目录运行 `sha256sum --strict -c SHA256SUMS`。产品版本、架构、入口、数据流与逐文件摘要见 `sdk-manifest.json`。产品和第三方材料位于 `LICENSE` 与 `Licenses`。

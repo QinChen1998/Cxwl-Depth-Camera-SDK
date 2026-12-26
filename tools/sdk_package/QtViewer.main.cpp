@@ -1,4 +1,4 @@
-// MIT. Standalone viewer: public SDK + Qt Widgets, with no internal test entry points.
+// MIT. Standalone viewer using the public SDK and Qt Widgets.
 #include "SensorMainWindow.h"
 #include "UiStyle.h"
 #include "sdk/DepthSdkVersion.h"

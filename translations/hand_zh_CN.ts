@@ -266,6 +266,14 @@
 </context>
 <context>
     <name>RvDeviceManagerDialog</name>
+    <message><source>ToF mount</source><translation>ToF 安装角度</translation></message>
+    <message><source>Cannot verify the selected camera. Check its USB connection.</source><translation>无法核对所选相机，请检查 USB 连接。</translation></message>
+    <message><source>The camera reports a ToF mount of %1°.</source><translation>相机上报的 ToF 安装角度为 %1°。</translation></message>
+    <message><source>Unknown (clear local setting)</source><translation>未知（清除本机设置）</translation></message>
+    <message><source>ToF relative to RGB for %1 (stored on this computer)</source><translation>%1 的 ToF 相对 RGB 安装角度（仅保存在本机）</translation></message>
+    <message><source>Cannot confirm the new ToF mount. Check the camera and try again.</source><translation>无法确认新的 ToF 安装角度，请检查相机后重试。</translation></message>
+    <message><source>ToF mount cleared. Registration needs a known angle.</source><translation>已清除 ToF 安装角度。配准前需要先确认角度。</translation></message>
+    <message><source>ToF mount saved for this camera (%1°).</source><translation>已为这台相机保存 ToF 安装角度（%1°）。</translation></message>
     <message><source>Recover device</source><translation>恢复设备</translation></message>
     <message><source>Device recovery is unavailable in offline mode.</source><translation>离线模式下无法恢复设备。</translation></message>
     <message><source>Could not start device recovery. Stop capture and check the device connection.</source><translation>无法开始恢复设备。请停止采集并检查设备连接。</translation></message>

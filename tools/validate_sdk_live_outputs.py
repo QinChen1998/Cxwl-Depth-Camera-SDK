@@ -1,9 +1,10 @@
-"""Validate capture modes on a registered camera using the distributed shared library.
+"""Validate a registered camera or a verified product selected by --sn.
 
-Pass a private copy of the selected device registry. Output includes local scene data.
+Pass a private registry path. Output includes local scene data.
 Requires NumPy and Pillow. Use a fresh output directory for each physical run.
 """
 import argparse
+from contextlib import contextmanager
 import ctypes as c
 from datetime import datetime, timezone
 import hashlib
@@ -16,7 +17,7 @@ import time
 import numpy as np
 from PIL import Image as Picture
 
-from measure_sdk_timing import Frame, Image, Options
+from measure_sdk_timing import Frame, Image, Options, Paths
 
 
 # Public mode, output directory, dimensions, board preset and TMF8829 sensor mode.
@@ -67,6 +68,26 @@ def plane(image, width, height, fmt, dtype, channels=1):
     return rows.reshape(height, width, channels) if channels != 1 else rows
 
 
+class StreamOptions(c.Structure):
+    _fields_ = [(field, c.c_uint32) for field in ("size", "mode", "tof_index", "motion_profile", "queue_batches")]
+
+
+class DeviceProfile(c.Structure):
+    _fields_ = [(field, c.c_uint32) for field in ("size", "platform", "rgb_count", "tof_count", "imu_count",
+                                                   "depth_modes", "imu_modes")] + [
+        ("tof_mount_degrees", c.c_int32), ("mount_source", c.c_uint32)]
+
+
+def checked_mount(metadata, expected):
+    values = tuple(metadata.get(key) for key in ("tof_index", "tof_mount_degrees", "tof_mount_source"))
+    require(all(type(value) is int for value in values), "Missing or invalid mount metadata")
+    index, angle, source = values
+    require(index == 0 and ((angle == -1 and source == 0) or (angle in (0, 90) and source in (1, 2))),
+            "Unknown source or inconsistent ToF mount")
+    require(expected is None or angle == expected, "ToF mount does not match the test fixture")
+    return values
+
+
 class SDK:
     def __init__(self, runtime):
         if os.name == "nt":
@@ -76,6 +97,12 @@ class SDK:
         self.path = runtime / ("CxwlDepthSdk.dll" if os.name == "nt" else "libCxwlDepthSdk.so.3")
         dll = c.CDLL(str(self.path))
         self.dll = dll
+        self.product_sn = None
+        self.expected_mount = None
+        self.profile_query = getattr(dll, "CxwlDepth_GetDeviceCapabilities", None)
+        if self.profile_query:
+            self.profile_query.argtypes = (c.c_void_p, c.POINTER(DeviceProfile))
+            self.profile_query.restype = c.c_int32
         handle = c.c_void_p
         uint = c.c_uint32
         self.callback = c.CFUNCTYPE(None, handle, c.POINTER(ExtendedFrame))
@@ -94,6 +121,79 @@ class SDK:
             function.argtypes = types
             function.restype = c.c_int32
             setattr(self, name, function)
+
+    @contextmanager
+    def product(self, runtime, registry, sn):
+        if sn is None:
+            yield
+            return
+        require(sn.strip() and sn == sn.strip() and self.profile_query, "Provide an exact product S/N and a compatible SDK")
+        handle, uint = c.c_void_p, c.c_uint32
+        signatures = {
+            "OpenDeviceManager": (c.POINTER(Paths), handle, handle, c.POINTER(handle)),
+            "CloseDeviceManager": (handle,),
+            "ListAttachedDevicesAlloc": (handle, c.POINTER(handle), c.POINTER(uint)),
+            "OpenSelectedDevice": (handle, c.c_char_p, c.c_char_p, c.POINTER(handle)),
+            "ConfigureStreams": (handle, c.POINTER(StreamOptions))}
+        for name, types in signatures.items():
+            fn = getattr(self.dll, "CxwlDepth_" + name)
+            fn.argtypes, fn.restype = types, c.c_int32
+            setattr(self, name, fn)
+        paths = Paths(c.sizeof(Paths), 3, str(runtime).encode(), str(registry).encode())
+        self.manager = handle()
+        check(self.OpenDeviceManager(c.byref(paths), None, None, c.byref(self.manager)), "OpenDeviceManager")
+        self.product_sn = sn
+        try:
+            yield
+        finally:
+            self.product_sn = None
+            check(self.CloseDeviceManager(self.manager), "CloseDeviceManager")
+
+    def open_product(self, session):
+        # Each selection consumes its scan. Never fall back to a saved or first camera.
+        ptr, count = c.c_void_p(), c.c_uint32()
+        check(self.ListAttachedDevicesAlloc(self.manager, c.byref(ptr), c.byref(count)), "ListAttachedDevicesAlloc")
+        try:
+            scanned = json.loads(c.string_at(ptr, count.value - 1))
+        finally:
+            check(self.FreeJson(ptr), "FreeJson")
+        matches = [d for d in scanned["devices"] if d.get("public_sn") == self.product_sn]
+        require(len(matches) == 1 and matches[0].get("verified") and matches[0].get("selectable"),
+                "Product not found, unverified, busy or ambiguous")
+        check(self.OpenSelectedDevice(self.manager, self.product_sn.encode(), scanned["scan_id"].encode(),
+                                      c.byref(session)), "OpenSelectedDevice")
+
+    def connect(self, options, session):
+        if self.product_sn is None:
+            check(self.ConnectWithOptions(c.byref(options), None, None, None, c.byref(session)), "ConnectWithOptions")
+            return
+        self.open_product(session)
+        try:
+            self.profile(session, options.mode)
+            streams = StreamOptions(size=c.sizeof(StreamOptions), mode=options.mode)
+            check(self.ConfigureStreams(session, c.byref(streams)), "ConfigureStreams")
+            check(self.Start(session), "Start")
+        except Exception:
+            check(self.Disconnect(session), "Close after failed setup")
+            raise
+
+    def profile(self, session, mode=None, metadata=None):
+        if not self.profile_query:
+            require(self.expected_mount is None, "This SDK has no device profile API")
+            return {}
+        caps = DeviceProfile(size=c.sizeof(DeviceProfile))
+        check(self.profile_query(session, c.byref(caps)), "GetDeviceCapabilities")
+        require((caps.rgb_count, caps.tof_count) == (1, 1) and caps.depth_modes and not caps.depth_modes & ~63
+                and (mode is None or caps.depth_modes & (1 << (mode - 1))),
+                "Active streams disagree with device profile")
+        require(caps.imu_count == int(bool(caps.imu_modes)) and not caps.imu_modes & ~caps.depth_modes,
+                "Invalid IMU capability mask")
+        expected = checked_mount(dict(tof_index=0, tof_mount_degrees=caps.tof_mount_degrees,
+                                      tof_mount_source=caps.mount_source), self.expected_mount)
+        if metadata is not None:
+            require(checked_mount(metadata, self.expected_mount) == expected,
+                    "Frame mount differs from capture capabilities")
+        return {"device_profile": {name: getattr(caps, name) for name, _ in caps._fields_ if name != "size"}}
 
     def dispatch(self, session):
         delivered = c.c_uint32()
@@ -116,6 +216,7 @@ def capture(sdk, runtime, registry, output, preset, seconds):
     generations = set()
     last = {}
     snapshot = {}
+    mounts = set()
     errors = []
     rgb_levels = set()
     valid_counts, snr_min, snr_max = [], 255, 0
@@ -149,6 +250,9 @@ def capture(sdk, runtime, registry, output, preset, seconds):
                 return
             require(f.coordinate == 1 and f.clock == 2 and f.metadata, "Missing radial-depth metadata")
             metadata = json.loads(f.metadata)
+            if sdk.profile_query or sdk.expected_mount is not None:
+                mounts.add(checked_mount(metadata, sdk.expected_mount))
+                require(len(mounts) == 1, "ToF mount changed during a capture")
             require((metadata["source_generation"].encode() == f.generation and metadata["generation"] == f.epoch
                      and metadata["tof_sequence"] == f.sequence
                      and metadata["tof_timestamp_ns"] == f.stamp), "Frame header and depth metadata disagree")
@@ -204,11 +308,12 @@ def capture(sdk, runtime, registry, output, preset, seconds):
                       runtime=str(runtime).encode(), store=str(registry).encode())
     status = Status(size=c.sizeof(Status))
     started = time.monotonic()
-    check(sdk.ConnectWithOptions(c.byref(options), None, None, None, c.byref(session)), "ConnectWithOptions")
+    sdk.connect(options, session)
     try:
         check(sdk.SubscribeEx(session, frame_callback, None, None), "SubscribeEx")
         next_log = started
-        while time.monotonic() - started < 240:
+        deadline = started + 240
+        while time.monotonic() < deadline:
             sdk.dispatch(session)
             if errors:
                 raise errors[0]
@@ -222,16 +327,22 @@ def capture(sdk, runtime, registry, output, preset, seconds):
             if status.state == 2 and status.video and status.depth:
                 if streaming is None:
                     streaming = now
+                    # Start the requested observation only once both streams are ready.
+                    # Keep the original startup limit and a bounded margin for final frames.
+                    deadline = max(deadline, streaming + seconds + 30)
                 if now - streaming >= seconds and result["quality_frames"] >= 30 and result["rgb_frames"] >= 30:
                     break
             elif streaming is not None:
                 raise RuntimeError("Capture left STREAMING during the observation")
         else:
-            raise RuntimeError("Timed out waiting for both streams and quality frames")
+            if streaming is None:
+                raise RuntimeError("Timed out waiting for both streams to start")
+            raise RuntimeError(f"Timed out collecting {seconds}s of RGB, depth and quality frames")
         require(len(generations) == 1 and next(iter(generations))[0] == status.epoch, "Mixed capture generations")
         require(len(rgb_levels) > 1 and "rgb" in snapshot, "Missing RGB scene signal")
         require("depth" in snapshot, "No positive distances in the sample. Aim at a stationary object "
                 "within 1 m covering the centre of the image and retry.")
+        result.update(sdk.profile(session, mode, snapshot["metadata"]))
         result.update(streaming_observed_s=round(now - streaming, 2), connect_to_streaming_s=round(streaming - started, 2),
                       calibration_release=snapshot["release"], processing_fov=6, single_generation=True,
                       rgb_sample_levels=len(rgb_levels), valid_depth_pixels_min=min(valid_counts),
@@ -287,16 +398,20 @@ def standard_runtime_hash(runtime):
 
 def verify_transitions(sdk, runtime, registry, output, modes):
     session = c.c_void_p()
-    options = Options(size=c.sizeof(Options), abi=3, mode=1, target=1, policy=1,
+    options = Options(size=c.sizeof(Options), abi=3, mode=modes[0], target=1, policy=1,
                       runtime=str(runtime).encode(), store=str(registry).encode())
     status = Status(size=c.sizeof(Status))
     streams, epochs, generations, steps = {}, set(), set(), []
+    last_depth = None
 
     @sdk.callback
     def observe(_, pointer):
+        nonlocal last_depth
         f = pointer.contents.frame
         if f.generation:
             streams[f.stream] = (f.mode, f.epoch, f.generation)
+            if f.stream == 2:
+                last_depth = f.metadata
 
     def ready(name, mode):
         deadline = time.monotonic() + 120
@@ -309,16 +424,17 @@ def verify_transitions(sdk, runtime, registry, output, modes):
                     and frame[:2] == (mode, status.epoch) and frame[1] not in epochs and frame[2] not in generations):
                 epochs.add(frame[1])
                 generations.add(frame[2])
-                steps.append({"operation": name, "mode": mode, "epoch": frame[1]})
+                profile = sdk.profile(session, mode, json.loads(last_depth or b"{}"))
+                steps.append({"operation": name, "mode": mode, "epoch": frame[1], **profile})
                 print(name, "both streams, epoch", frame[1], flush=True)
                 return
         raise RuntimeError(f"{name}: no fresh pair of video and depth generations")
 
-    check(sdk.ConnectWithOptions(c.byref(options), None, None, None, c.byref(session)), "ConnectWithOptions")
+    sdk.connect(options, session)
     try:
         require(sdk.Start(session) == 2, "Start must return BUSY while the connection is queued")
         check(sdk.SubscribeEx(session, observe, None, None), "SubscribeEx")
-        ready("connect", 1)
+        ready("connect", modes[0])
         epoch = status.epoch
         check(sdk.Start(session), "repeat Start while streaming")
         check(sdk.GetSessionStatus(session, c.byref(status)), "status after repeat Start")
@@ -358,11 +474,15 @@ def main():
     parser.add_argument("--transitions", action="store_true", help="Also switch, reconnect and restart on one handle")
     parser.add_argument("--development-runtime", action="store_true", help="Use an unpackaged local build without a package manifest")
     parser.add_argument("--all-modes", action="store_true", help="Capture both precision options at all three resolutions")
+    parser.add_argument("--sn", help="Select one verified product by exact S/N with a fresh scan for each session")
+    parser.add_argument("--expected-tof-mount", type=int, choices=(-1, 0, 90), help="Check the known fixture, never write it")
     args = parser.parse_args()
     require(os.environ.get("RV_TEST_OFFLINE_ONLY") != "1", "Live test cannot run with RV_TEST_OFFLINE_ONLY=1")
-    require(args.seconds > 0 and args.registry.is_file(), "Provide a saved registry and a positive duration")
+    require(args.seconds > 0 and (args.sn is not None or args.registry.is_file()),
+            "Provide a saved registry or --sn and a positive duration")
     runtime, registry, output = args.runtime.resolve(), args.registry.resolve(), args.output.resolve()
     sdk = SDK(runtime)
+    sdk.expected_mount = args.expected_tof_mount
     require(sdk.AbiVersion() == 3 and c.sizeof(ExtendedFrame) == 176, "ABI mismatch")
     version = Version(size=c.sizeof(Version))
     check(sdk.GetVersionInfo(c.byref(version)), "GetVersionInfo")
@@ -380,9 +500,11 @@ def main():
               "depth": {**dimensions, "format": "F32_LE", "unit": "radial metres"},
               "quality": "same-frame U8 first-peak SNR and 0/1 valid_mask",
               "point_cloud": "board XYZ in the ToF frame, metres",
-              "modes": [capture(sdk, runtime, registry, output / preset[1], preset, args.seconds) for preset in presets]}
-    if args.transitions:
-        report["transitions"] = verify_transitions(sdk, runtime, registry, output, [p[0] for p in presets])
+              "selection": "product_sn" if args.sn is not None else "saved"}
+    with sdk.product(runtime, registry, args.sn):
+        report["modes"] = [capture(sdk, runtime, registry, output / p[1], p, args.seconds) for p in presets]
+        if args.transitions:
+            report["transitions"] = verify_transitions(sdk, runtime, registry, output, [p[0] for p in presets])
     write_json(output / "summary.json", report)
 
 

@@ -39,6 +39,10 @@ def validate(stage, output, arch):
     for binary in [*(sdk / "lib" / path for path in standard_files(sdk)), *(examples / "bin").iterdir()]:
         if elf_machine(binary) != expected_elf:
             raise ValueError(f"ELF machine mismatch: {binary.name}")
+        if arch == "x64" and binary.name in ("libCxwlDepthSdk.so.3", "CxwlDepthRgbdOverlay"):
+            dynamic = subprocess.check_output(["readelf", "-d", binary], env=env, text=True)
+            if "[libOpenGL.so.0]" in dynamic:
+                raise RuntimeError(f"Unexpected extra OpenGL runtime dependency in {binary.name}")
         dependencies = subprocess.check_output(["ldd", binary], env=env, text=True)
         if "not found" in dependencies:
             raise RuntimeError(f"Unresolved ELF dependency in {binary.name}: {dependencies}")

@@ -36,6 +36,13 @@ QString cameraSerial(const QString &interface)
 
 QList<Endpoint> attached()
 {
+#ifdef CX101_TRANSPORT_TEST
+    QList<Endpoint> simulated;
+    const auto values=qEnvironmentVariable("CX101_TEST_USB").split(',',Qt::SkipEmptyParts);
+    for(const auto &id:values)
+        simulated.append({id,QStringLiteral("loopback-test"),QHostAddress::LocalHost,QHostAddress::LocalHost,1});
+    return simulated;
+#endif
     QList<Endpoint> result;
     for (const auto &interface : QNetworkInterface::allInterfaces()) {
         if (!(interface.flags() & QNetworkInterface::IsUp) || interface.index() <= 0) continue;

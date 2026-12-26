@@ -44,6 +44,8 @@ public:
     QJsonObject captureDiagnostics() const;
     bool canManageDevices() const { return m_managerState["can_manage"].toBool() && !m_request && !m_stopping && !m_shuttingDown; }
     CxwlDepthResult selectDevice(const QString &id);
+    CxwlDepthResult tofMount(const QString &id, CxwlDepthDeviceCapabilities &caps,
+                             std::optional<int> degrees = std::nullopt);
     CxwlDepthResult removeDevice(const QString &id);
     CxwlDepthResult maintainBoardFiles(const QString &id, uint32_t operation);
     CxwlDepthResult recoverDevice(const QString &id);

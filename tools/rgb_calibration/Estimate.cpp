@@ -1,7 +1,9 @@
 // Derived from the stationary multi-exposure estimator delivered under LICENSE.txt.
 #include "Estimate.h"
+#ifndef CXWL_RGB_ESTIMATOR_ONLY
 #include <QJsonArray>
 #include <QStringList>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -16,8 +18,10 @@ constexpr int Columns = Width / TileSize;
 constexpr int Rows = Height / TileSize;
 constexpr int Tiles = Columns * Rows;
 constexpr double Pi = 3.14159265358979323846;
+#ifndef CXWL_RGB_ESTIMATOR_ONLY
 constexpr auto GreenR = "lsc_samples_greenR";
 constexpr auto GreenB = "lsc_samples_greenB";
+#endif
 
 double median(std::vector<double> &samples)
 {
@@ -59,6 +63,7 @@ bool usable(const Tile &tile)
         && tile.texture <= std::max(14.0, .32 * (tile.brightness - 64) + 4);
 }
 
+#ifndef CXWL_RGB_ESTIMATOR_ONLY
 struct Position {
     int main = -1;
     int sub = -1;
@@ -142,9 +147,10 @@ public:
     QJsonArray entries;
     std::vector<qsizetype> selected;
 };
+#endif
 }
 
-Frame measure(QByteArrayView raw)
+Frame measure(RawView raw)
 {
     if (raw.size() != RawBytes) throw std::runtime_error("Invalid compact BGGR10 frame size");
     std::vector<uint16_t> pixels(Width * Height);
@@ -273,6 +279,7 @@ Fit estimate(const Bracket &bracket)
     return fit;
 }
 
+#ifndef CXWL_RGB_ESTIMATOR_ONLY
 bool compatible(const QJsonObject &iq)
 {
     try { LscTables tables(iq); return true; }
@@ -334,4 +341,5 @@ QJsonObject apply(const QJsonArray &greenReference, QJsonObject current, const F
     }
     return live.replace(std::move(current));
 }
+#endif
 }

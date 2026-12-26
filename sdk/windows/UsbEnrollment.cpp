@@ -98,6 +98,7 @@ public:
             try {
                 if(DeviceService::attached().isEmpty()){r.absent=true;throw std::runtime_error("未发现已就绪的相机 USB 网卡");}
                 r.identity=DeviceService::inspect(selected);
+                if(!r.identity.product.isEmpty()) throw std::runtime_error("客户版相机请按整机 S/N 连接，无需登记");
                 if(confirmed && !sameAttachment(previous,r.identity))throw std::runtime_error("检查后相机已更换或重启，请重新确认");
                 auto p=DeviceService::profile(r.identity,saved);
                 const auto existing=std::find_if(saved.begin(),saved.end(),[&](auto &d){return d.serial==p.serial;});

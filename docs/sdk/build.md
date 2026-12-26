@@ -1,11 +1,11 @@
 @page sdk_build 构建示例与运行部署
 
-从无需硬件的自检开始，再按应用是否采集和显示来选择运行依赖。
+在包根目录查看 `README.md`，按应用是否采集和显示选择运行依赖。
 ## 系统要求
 
-运行预编译 Viewer 和示例需要 Windows x64。首次安装驱动和配置 USB 网络可能需要管理员权限，已配置的设备可用普通用户运行。构建环境和复现命令记录在包内 `Doc/build-validation.json`。相机和 Windows 版本的适用范围见 @ref sdk_validation_scope "版本兼容矩阵与验收范围"。
+运行预编译 Viewer 和示例需要 Windows x64。首次安装驱动和配置 USB 网络可能需要管理员权限，已配置的设备可用普通用户运行。
 
-使用直连 USB 数据线与稳定供电。相机 RNDIS 网卡需要 IPv4 地址，并允许访问 TCP 8943。应用接收 RGB8 解码结果与米制深度。部署文件字节数见 Doc/package-size.json。
+使用直连 USB 数据线与稳定供电。相机 RNDIS 网卡需要 IPv4 地址，并允许访问 TCP 8943。应用接收 RGB8 解码结果与米制深度。部署文件字节数见 SDK/runtime-components.json。
 
 ## 包目录
 
@@ -16,11 +16,11 @@
 | SDK/bin | SDK、Qt／FFmpeg／MSVC 运行依赖与 USB 安全通信插件 |
 | SDK/cmake | 版本化 find_package 和导入目标 CXWL::DepthSdk |
 | Example/c、Example/cpp、Example/common | C/C++ 示例及共享诊断函数 |
-| Example/QtViewer | MIT 许可的完整 Qt Widgets 示例源码 |
+| StartCapture.cmd | 启动所选版本的双流或三流示例 |
 | Example/cpp/RgbdOverlay | 独立配准示例及两份标定参数 JSON |
 | Example/bin | 可直接双击的启动器，共用 SDK/bin |
-| Doc/api/Chinese | HTML、唯一完整 Markdown API、JSON schemas |
-| Script | 示例构建、USB 诊断、严格校验和部署清单生成 |
+| Doc | HTML、Markdown、PDF 三种格式的开发手册 |
+| Script | USB 网卡配置、文件完整性核对和部署清单生成 |
 | Licenses | 第三方许可、构建配置和来源材料 |
 
 ## C 与 C++
@@ -30,29 +30,20 @@
 ```powershell
 cmake -S Example -B ../cxwl-build -G "Visual Studio 17 2022" -A x64
 cmake --build ../cxwl-build --config Release
-../cxwl-build/bin/MINIMAL/Release/CxwlDepthSelfTest.exe
 ../cxwl-build/bin/STANDARD/Release/CxwlDepthQuickStart.exe
 ```
 
 MSVC 项目必须使用 UTF-8 源码选项；CMake 导入目标自动传递 /utf-8。C 使用 DepthSdk.h；C++ 可直接用同一接口或 DepthSdk.hpp，不需要另一套 DLL。CMake 3.21+ 的部署脚本逐文件 copy_if_different，避免反复重写未变运行库。
 
-七个示例也可通过 `powershell -File Script/build-examples.ps1 -BuildDirectory ../cxwl-build -RunOfflineTests` 构建并自检。自检输出目录为 `bin/MINIMAL/Release`，采集示例为 `bin/STANDARD/Release`。构建目录放在包外可保持严格清单检查通过。
+控制台示例输出到 `bin/STANDARD/Release`，IMU 适配版另含 C 与 C++ 三流示例。将构建目录放在包外以保持原始目录结构。
 
 ## 独立配准示例
 
-配准示例可单独构建。使用 `Script/build-examples.ps1 -WithRgbdOverlay -QtRoot <Qt目录>`，或在 CMake 配置中传入 `-DCXWL_BUILD_RGBD_OVERLAY=ON` 和 Qt 前缀。Windows 可执行文件位于 `bin/FULL/Release`。运行方式见 @ref sdk_registration 。
+配准示例可单独构建。在 CMake 配置中传入 `-DCXWL_BUILD_RGBD_OVERLAY=ON` 和 `-DCMAKE_PREFIX_PATH=Qt安装路径`。Windows 可执行文件位于 `bin/FULL/Release`。运行方式见 @ref sdk_registration 。
 
 ## QtViewer
 
-额外需要 Qt 6.11.1 MSVC x64 的 Widgets、Network（及其 Core/Gui 依赖）。点云通过 Qt Widgets 软件光栅绘制，保留深度遮挡、颜色插值、点状／网格、坐标轴与相机交互；无需 Quick 3D、QML 或 OpenGL。
-
-```powershell
-$qtRoot = Read-Host '请输入 Qt 6.11.1 MSVC x64 的安装目录'
-cmake -S Example -B ../cxwl-viewer-build -G "Visual Studio 17 2022" -A x64 -DCXWL_BUILD_QT_VIEWER=ON "-DCMAKE_PREFIX_PATH=$qtRoot"
-cmake --build ../cxwl-viewer-build --config Release
-```
-
-包内 CMake 自动调用所选 Qt 的 windeployqt。完整 Viewer 只链接公开 SDK；SDK 私有实现不进入示例源码。
+客户包包含预编译的 `Example/bin/CxwlDepthViewer.exe`。完整 Viewer 源码随开发仓库维护。运行 Viewer 可查看 RGB、深度和同帧点云，提供两档 48×32 模式。关闭 Viewer 后再运行其他采集程序。
 
 ## 集成应用
 
@@ -69,9 +60,9 @@ cxwl_deploy_runtime(MyCameraApp PROFILE STANDARD)
 
 
 
-## 完整性与自检
+## 完整性
 
-在包根目录运行 Script/verify-sdk.ps1 后运行 Example/bin/CxwlDepthSelfTest.exe。前者验证清单内全部文件的 SHA256，后者检查 DLL 可加载、公开导出、版本与六档能力，两者均不访问相机。
+在包根目录运行 `./Script/verify-sdk.ps1 -Strict`，核对清单中的 SHA-256 和额外文件。
 
 ## 分层部署与安装
 

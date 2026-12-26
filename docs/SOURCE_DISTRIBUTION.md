@@ -1,6 +1,6 @@
 # 构建与分发
 
-客户 SDK 使用 Windows DLL、头文件、示例、配套 Qt/FFmpeg 运行依赖和许可证。先运行 `tools/installer/build.ps1 -StageOnly` 暂存运行依赖，使用 `tools/build_depth_sdk_docs.ps1` 生成 API 手册，再用 `tools/package_depth_sdk.ps1` 指定 BinaryDirectory、RuntimePayload 和新的 OutputDirectory。文档生成使用 Doxygen 1.9.7 与含 ReportLab 的 Python。
+统一维护一套核心库和 ABI v3，按 Windows x64、Linux x86-64、Linux ARM64 分别构建，同平台的基础版和 IMU 适配版共享核心文件。基础版默认采集 RGB 与 ToF，IMU 适配版另带主动开启 IMU 的 C 和 C++ 示例。仅构建材料包含离线程序。成品从空目录按清单拷贝。设备登记、测试程序、测试文案、现场记录、主机信息和内部构建报告不得进入客户目录。文档使用 Doxygen 1.9.7、PowerShell 7 和安装 ReportLab 的 Python。
 
 `private_build/windows-device-service` 留在本地开发环境。板端签名包构建使用 `make_board_package.py`，生成于 `x64/factory`。原始固定输入通过已有签名验证。更换板端服务后应在授权签发工位完成签名。私钥保存在项目外的签发库，设备登记档案与实测场景数据独立于源码。工位人员可在本地私有目录打开 `工位操作说明.md`。
 
@@ -16,50 +16,86 @@ if ($p.ExitCode) { throw '工装签名自检失败' }
 
 ## Windows SDK 本地交付
 
-从项目根目录使用 PowerShell 7。先按 [测试说明](TESTING.md) 完成源码离线回归。将 `$qt` 设置为 Qt 6.11.1 MSVC x64 套件目录，将 `$pdfPython` 设置为安装了 ReportLab 的 Python 可执行文件。版本从产品清单读取。每次运行选用新的目录，保留已有交付。
+从项目根目录使用 PowerShell 7，先按 [测试说明](TESTING.md) 完成离线回归。`$qt` 指向本机 Qt 6.11.1 MSVC x64 套件，`$py` 指向安装 NumPy、Pillow 和 ReportLab 的 Python。每轮使用新目录，不覆盖旧交付。`$profilePath` 指向隔离登记副本，`$env:CXWL_DEPTH_USB_SERIAL` 指定这台相机的小写 USB 序号。`$angle` 仅在确认后填 0 或 90。方向未知时原生采集可用 -1，配准须等方向和标定确认。
 
 ```powershell
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
 $version = (Get-Content sdk/product.json -Raw | ConvertFrom-Json).sdk_version
 $run = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
 $work = Join-Path $PWD "x64/validation/sdk-$run"
-$stage = Join-Path $work 'production'
-$doc = Join-Path $work 'api'
-$trial = Join-Path $work 'trial-sdk'
-$final = Join-Path $PWD "output/Windows-SDK-$version-$run"
+$stage = "$work/production"
+$trial = "$work/stage"
+$manual = "$work/public-docs"
 ./tools/installer/build.ps1 -BuildDirectory $stage -QtRoot $qt -Version $version -StageOnly
-./tools/build_depth_sdk_docs.ps1 -OutputDirectory $doc -PdfPython $pdfPython
-$inputs = @{ BinaryDirectory = "$stage/desktop"; RuntimePayload = "$stage/payload"; DocumentationDirectory = $doc; QtRoot = $qt }
-./tools/package_depth_sdk.ps1 @inputs -OutputDirectory $trial -ExampleBuildDirectory "$work/examples-trial"
+./tools/build_depth_sdk_docs.ps1 -OutputDirectory "$work/doxygen" -PdfPython $py
+& $py -B tools/build_customer_docs.py --source "$work/doxygen/API_REFERENCE.md" --output $manual
+$build = @{ BinaryDirectory = "$stage/desktop"; RuntimePayload = "$stage/payload"; QtRoot = $qt; Python = $py }
+./tools/package_depth_sdk.ps1 @build -StageApplications -OutputDirectory $trial -ExampleBuildDirectory "$work/examples"
 ```
 
-打包脚本会从随包源码编译七个控制台示例、独立配准示例和 Qt Viewer，并执行 SDK 自检、参考点投影和 ABI 回归。用一台相机和此次试制包的 DLL 完成单机实测。将 `$profilePath` 指向授权使用的临时登记副本。使用随包 PointCloud 和 CppQuickStart 样例核对 PLY、深度图和点数。用 RgbdOverlay 的 `--save` 选项将一张带有效投影的 PNG 保存到验证目录。
+`-StageApplications` 构建并检查示例、Viewer、配准示例、启动器和运行依赖，执行离线及 ABI 检查。`-ValidateExamplesOnly` 供 CI 检查编译。两者均不产生客户包。接下来用已登记的同一台相机验收，保持 `SDK/bin` 原样。示例中的 `$includeImu` 只在目标机具备六档三流能力、且需要两版时设为 `$true`。普通机只生成基础版。
 
 ```powershell
-python -B tools/validate_sdk_live_outputs.py --runtime "$trial/SDK/bin" --registry $profilePath --output "$work/camera" --all-modes --transitions --seconds 2
-if ($LASTEXITCODE) { throw '实机验收失败' }
-New-Item -ItemType Directory -Force "$doc/measurements" | Out-Null
-Copy-Item -LiteralPath "$work/camera/summary.json" -Destination "$doc/measurements/sdk-$version-outputs.json"
-./tools/package_depth_sdk.ps1 @inputs -OutputDirectory $final -ExampleBuildDirectory "$work/examples-final"
-$receipt = Get-Content "$final/Doc/build-validation.json" -Raw | ConvertFrom-Json
-if (!$receipt.hardware_connected_for_validation) { throw '实机报告未匹配成品运行库' }
-& "$final/Script/verify-sdk.ps1" -Root $final -Strict
-if ($LASTEXITCODE) { throw '成品清单校验失败' }
-python -B tools/validate_sdk_package.py --root $final --output "$work/package-check.json"
-if ($LASTEXITCODE) { throw '成品内容检查失败' }
+$runtime = "$trial/SDK/bin"
+$live = @('--runtime',$runtime,'--registry',$profilePath)
+$common = @('--transitions','--seconds','8','--expected-tof-mount',$angle)
+& $py -B tools/validate_sdk_live_outputs.py @live @common --all-modes --output "$work/camera"
+$editions = @('Base')
+$appArgs = @()
+if ($includeImu) {
+    & $py -B tools/validate_sdk_motion.py @live @common --modes 1 2 3 4 5 6 --queue-batches 256 --output "$work/motion"
+    $editions += 'IMU'
+    $appArgs += '--imu'
+}
+& $py -B tools/validate_sdk_apps.py @live @appArgs --output "$work/apps"
+$inputs = @{
+    CustomerStage = $trial; DocumentationDirectory = $manual; Python = $py
+    CameraReport = "$work/camera/summary.json"; SamplesReport = "$work/apps/samples.json"
+}
+foreach ($edition in $editions) {
+    if ($edition -eq 'IMU') { $inputs.MotionReport = "$work/motion/motion.json" }
+    $final = "$work/delivery/$edition/Windows-x64"
+    ./tools/package_depth_sdk.ps1 @inputs -Edition $edition -OutputDirectory $final
+    & $py -B tools/validate_sdk_package.py --root $final --output "$work/check-$edition.json"
+}
 ```
 
-最终只压缩 `$final` 客户目录。将 ZIP 解压到新的临时目录，在解压后的包根再次运行 `./Script/verify-sdk.ps1 -Strict`，并记录 ZIP 的 SHA-256。缺少实机或登记档案时仍可完成试制包和离线校验，交付记录须注明实机待验。正式发布需另行授权。
+`-CustomerStage` 使用外部回执核对运行库、档位、代次、同帧 XYZ、示例及停采。两版各从独立空目录生成。每份成品的 `Doc` 只放客户用 Markdown、HTML 和 PDF。仅压缩 `Windows-x64`，将 ZIP 解压至全新目录后执行 `./Script/verify-sdk.ps1 -Strict` 和上述内容检查。压缩包的 SHA-256 存在同名 `.sha256` 侧文件。归档和可直接打开的 Windows 目录可按版别放到 `output/SDK基础版` 与 `output/SDK IMU适配版`。发布或推送须另行授权。
 
 ## Linux SDK 本地交付
 
-参照 [Linux SDK 接入说明](DEPTH_SDK_LINUX.md) 分别暂存 x64、ARM64 运行库和八个样例。每个架构独立完成 [离线及实机验收](TESTING.md#linux-x86-64-与-arm64) 后，再用原样运行目录生成对应的 `.tar.gz` 和 `.sha256`。
+按 [Linux SDK 接入说明](DEPTH_SDK_LINUX.md) 分别构建 x64、ARM64。每个平台分别完成 [离线与实机验收](TESTING.md#linux-x86-64-与-arm64)。开发暂存目录包含十个程序，客户基础版提供七个，IMU 适配版提供九个。以下参数指向该架构同一份构建的回执、同版 Windows 目录、公共手册和 Qt 材料。Linux 上组装，保留共享库符号链接和执行位。
 
 ```bash
-python3 -B tools/linux/package.py --arch x64 --stage "$stage" \
-  --offline "$work/offline/summary.json" --live "$work/live/camera/summary.json" \
-  --samples "$work/live/samples.json" --qt-licenses "$qtbase/LICENSES" \
-  --output "$output"
+set -euo pipefail
+for edition in Base IMU; do
+  motion=()
+  if [[ $edition == IMU ]]; then motion=(--motion "$work/motion/motion.json"); fi
+  python3 -B tools/linux/package.py --arch "$arch" --stage "$stage" --edition "$edition" \
+    --offline "$work/offline/summary.json" --live "$work/live/camera/summary.json" \
+    --samples "$work/live/samples.json" "${motion[@]}" --manual "$manual" \
+    --qt-licenses "$qtbase/LICENSES" --qt-sbom "$qt/sbom/qtbase-6.11.1.spdx" \
+    --windows-reference "$windows/$edition/Windows-x64" --output "$output/$edition"
+done
 ```
 
-ARM64 传入 `--arch arm64` 及该架构的记录。`tools/linux/build_docs.py` 生成该架构的离线 API 手册。可用 `--manual` 与 `--qt-sbom` 加入手册和 Qt SBOM，用 `--windows-reference` 核对已解压 Windows x64 成品的三个公开头文件和 DLL 导出。制包脚本核对架构、ABI、完整运行时和样例的摘要，再解压归档复核包内 `SHA256SUMS`。随包提供统计与验收回执，设备档案、主机授权及原始采集留在本地验证目录。
+`arch` 取 `x64` 或 `arm64`。不具备三流验收条件时只运行 `Base`。脚本核对本架构运行时、示例摘要、公开头文件、导出和手册，重新解压检查文件、链接和 `SHA256SUMS`。仅分发新的 `.tar.gz` 与对应 `.sha256`。不得将开发暂存目录、验证目录或工厂固件作为交付包。
+
+## 汇总三平台客户目录
+
+SDK 3.2.0 的主线交付矩阵如下。版本号来自 [产品配置](../sdk/product.json)，压缩包另附同名 `.sha256`。构建脚本中的 Linux `x64` 对应客户文件名中的 `x86-64`。
+
+| 主机 | 基础版 | IMU 适配版 |
+|---|---|---|
+| Windows x64 | `CXWL-Depth-SDK-3.2.0-Base-Windows-x64.zip` | `CXWL-Depth-SDK-3.2.0-IMU-Windows-x64.zip` |
+| Linux x86-64 | `CXWL-Depth-SDK-3.2.0-Base-Linux-x86-64.tar.gz` | `CXWL-Depth-SDK-3.2.0-IMU-Linux-x86-64.tar.gz` |
+| Linux ARM64 | `CXWL-Depth-SDK-3.2.0-Base-Linux-ARM64.tar.gz` | `CXWL-Depth-SDK-3.2.0-IMU-Linux-ARM64.tar.gz` |
+
+对单个客户按主机及所需数据流选择一个压缩包和对应校验文件。`00-SDK选型指南.md` 用于在本地汇总目录内选包。历史归档、开发暂存目录和本机验证目录均独立保存。GitHub 整版发布另按[发布规则](../CONTRIBUTING.md#github-releases)审批。
+
+`tools/collect_customer_sdk.py` 接收三个根目录，每个目录下有 `Base` 和 `IMU`。Windows 子目录内为 `Windows-x64`，Linux 子目录内为对应的压缩包和校验文件。汇总时复核同版手册、同平台核心库、跨平台头文件及归档内容，生成 ZIP、两版目录和 `00-SDK选型指南.md`。使用新的输出目录，已有同名交付时停止。选择单独的本地目录即可比较历史版本。
+
+```powershell
+& $py -B tools/collect_customer_sdk.py --windows "$work/delivery" --x64 $linuxX64 --arm64 $linuxArm64 --output $newOutput
+```

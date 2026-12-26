@@ -16,7 +16,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (BaseDocTemplate, Frame, PageTemplate, Paragraph,
-                               Spacer, PageBreak, LongTable, TableStyle, Image, Preformatted)
+                               Spacer, PageBreak, LongTable, TableStyle, Image, Preformatted, KeepTogether)
 from reportlab.platypus.tableofcontents import TableOfContents
 
 
@@ -104,7 +104,7 @@ def build(markdown, output, font, bold_font, platform="Windows x64", handout=Fal
                            ParagraphStyle('CoverVersion', parent=body, alignment=TA_CENTER, fontSize=14)),
                  Spacer(1, 40),
                  Paragraph(f'适用平台为 {platform}。包含接入流程、{function_count} 个接口、结构体、数据契约、部署、示例与排障。', body),
-                 Paragraph('本手册由公开头文件与 SDK 教程自动生成，与同包 HTML／Markdown 使用同一正文。硬件数据的适用条件与出处见测量规格章节。', body),
+                 Paragraph('本手册依据公开头文件编写。请先选择相机和采集档位，再按设备能力配置所需的数据流。', body),
                  PageBreak(), Paragraph('目录', title)]
         toc = TableOfContents()
         toc.levelStyles = [ParagraphStyle('TOC1', parent=body, fontSize=9, spaceBefore=4),
@@ -115,7 +115,7 @@ def build(markdown, output, font, bold_font, platform="Windows x64", handout=Fal
         line = lines[i].strip()
         if not line or line.startswith('@anchor'):
             i += 1; continue
-        if handout and line == '---':
+        if line == '<!-- pagebreak -->' or (handout and line == '---'):
             story.append(PageBreak()); i += 1; continue
         if line.startswith(('```', '~~~')):
             fence = line[:3]; i += 1
@@ -125,9 +125,14 @@ def build(markdown, output, font, bold_font, platform="Windows x64", handout=Fal
                     i += 1
                 story.append(Preformatted('\n'.join(lines[start:i]), code))
                 i += 1; continue
+            block = []
             while i < len(lines) and not lines[i].startswith(fence):
                 value = html.escape(lines[i]).replace(' ', '&#160;') or '&#160;'
-                story.append(Paragraph(value, code)); i += 1
+                block.append(Paragraph(value, code)); i += 1
+            if 1 < len(block) <= 18:
+                story.append(KeepTogether(block))
+            else:
+                story.extend(block)
             story.append(Spacer(1, 8)); i += 1; continue
         heading = re.match(r'^(#{1,6})\s+(.*)', line)
         if heading:
@@ -161,7 +166,7 @@ def build(markdown, output, font, bold_font, platform="Windows x64", handout=Fal
                 ('TOPPADDING',(0,0),(-1,-1),5),('BOTTOMPADDING',(0,0),(-1,-1),5)]))
             story.extend([table, Spacer(1, 9)]); continue
         paragraph = [line]; i += 1
-        while i < len(lines) and lines[i].strip() and not re.match(r'^(#|\||```|~~~|!\[|[-*] )', lines[i]):
+        while i < len(lines) and lines[i].strip() and not re.match(r'^(#|\||```|~~~|!\[|[-*] |\d+\. )', lines[i]):
             paragraph.append(lines[i].strip()); i += 1
         story.append(Paragraph(inline(' '.join(paragraph)), body))
     output.parent.mkdir(parents=True, exist_ok=True)

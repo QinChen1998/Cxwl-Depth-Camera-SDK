@@ -32,7 +32,18 @@ std::optional<QPointF> projectToRgb(const CxwlDepthPoint &point, const Calibrati
     return {};
 }
 
-QImage orientTofPreview(const QImage &nativeGrid)
+bool compatibleMount(const Calibration &c, int degrees)
 {
-    return nativeGrid.transformed(QTransform().rotate(90)).flipped(Qt::Horizontal);
+    if (c.tofMountDegrees != degrees) return false;
+    if (degrees == CXWL_TOF_MOUNT_0) return c.R[0][0] > std::abs(c.R[1][0]);
+    if (degrees == CXWL_TOF_MOUNT_90) return c.R[1][0] > std::abs(c.R[0][0]);
+    return false;
+}
+
+QImage orientTofPreview(const QImage &nativeGrid, int degrees, bool mirror)
+{
+    if (degrees != CXWL_TOF_MOUNT_0 && degrees != CXWL_TOF_MOUNT_90) return nativeGrid;
+    auto preview = degrees == CXWL_TOF_MOUNT_90
+        ? nativeGrid.transformed(QTransform().rotate(90)) : nativeGrid;
+    return mirror ? preview.flipped(Qt::Horizontal) : preview;
 }

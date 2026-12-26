@@ -1,0 +1,37 @@
+# CXWL 深度相机 SDK 选型指南
+
+**SDK @VERSION@ · ABI v@ABI@ · C / C++17**
+
+先按应用需要的数据选版本，再按运行应用的电脑或开发板选平台。每次只需下载一个压缩包。
+
+## 按相机与数据需求选择
+
+| 相机配置 | 需要的数据 | 建议选择 |
+|---|---|---|
+| RV1103 + RGB + 单 ToF，无 IMU | RGB、深度、质量图、点云 | [SDK 基础版](<SDK基础版/>) |
+| RV1103 + RGB + 单 ToF + IMU | 只用彩色图与深度数据 | [SDK 基础版](<SDK基础版/>) |
+| RV1103 + RGB + 单 ToF + IMU | 同时获取 RGB、ToF、三轴加速度和三轴角速度 | [SDK IMU 适配版](<SDK IMU适配版/>) |
+
+例如 **RV1103 + SC3336 + TMF8829 + LSM6DS3TR‑C** 具备 IMU，两版均可使用。只做测距或点云选择基础版。需要惯性数据时选择 IMU 适配版，其中也保留双流示例。
+
+同一平台的两版共用 SDK 核心库和头文件。基础版入口采集 RGB 与 ToF。IMU 适配版增加 C 和 C++ 三流示例，并通过启动入口显式开启 IMU。自行开发时，运动流默认关闭。相机还需配备支持 IMU 的固件，所选档位须在 `imu_modes` 中可用。
+
+## 按运行应用的主机选择压缩包
+
+| 主机系统和架构 | RGB + ToF | RGB + ToF + IMU |
+|---|---|---|
+| Windows x64 | [基础版](<SDK基础版/CXWL-Depth-SDK-@VERSION@-Base-Windows-x64.zip>) | [IMU 适配版](<SDK IMU适配版/CXWL-Depth-SDK-@VERSION@-IMU-Windows-x64.zip>) |
+| Ubuntu 22.04 · x86-64（`x86_64`） | [基础版](<SDK基础版/CXWL-Depth-SDK-@VERSION@-Base-Linux-x86-64.tar.gz>) | [IMU 适配版](<SDK IMU适配版/CXWL-Depth-SDK-@VERSION@-IMU-Linux-x86-64.tar.gz>) |
+| Ubuntu 22.04 · ARM64（`aarch64`） | [基础版](<SDK基础版/CXWL-Depth-SDK-@VERSION@-Base-Linux-ARM64.tar.gz>) | [IMU 适配版](<SDK IMU适配版/CXWL-Depth-SDK-@VERSION@-IMU-Linux-ARM64.tar.gz>) |
+
+Linux 请在主机运行 `uname -m`。ARM64 包供 64 位 ARM 主机使用，`armv7l` 等 32 位系统无法加载。相机内部的 RV1103 型号不决定主机架构。
+
+## 解压与采集
+
+1. 将所选压缩包解压到单独的目录。Windows 也可直接打开 [基础版 Windows 目录](<SDK基础版/Windows-x64/README.md>) 或 [IMU 适配版 Windows 目录](<SDK IMU适配版/Windows-x64/README.md>)。Linux 使用 `tar -xzf 文件名.tar.gz`，保留共享库符号链接。
+2. 阅读包内 `README.md`，连接 USB、配置相机网卡，登记并选择设备。Windows 运行 `StartCapture.cmd`。Linux 运行 `./StartCapture.sh ID`，用登记列表中的 SDK 设备 ID 替换 `ID`。
+3. 需要开发时查看 `Doc/index.html` 或 `Doc/API_REFERENCE.pdf`，示例源码在 `Example` 下。SDK 支持 48×32、8×8、16×16 各两档，Windows Viewer 提供 48×32 两档。
+
+**安装方向**指 ToF 相对 RGB 的物理方向。0° 和顺时针 90° 使用同一套 SDK。优先使用相机上报值，未上报时只对已确认方向的那台设备单独设置。未知时保持未知，仍可读取原生数据。做 RGB 与深度配准还需匹配安装方向和本机标定参数。随附配准示例使用顺时针 90° 的参考外参。
+
+**适用范围**为配套 USB 服务的 RV1103 单 ToF 相机。RV1126 和 RV1103B 双 ToF 暂无对应交付包。旧版 SDK 保留在各自的历史归档中，新项目请使用上表中的 @VERSION@。

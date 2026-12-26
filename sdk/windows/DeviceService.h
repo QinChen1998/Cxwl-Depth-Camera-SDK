@@ -1,4 +1,5 @@
 #pragma once
+#include "../DepthSdk.h"
 #include "../../sensors/RvDeviceStore.h"
 #include <QtCore/QJsonObject>
 #include <QtCore/QThread>
@@ -12,17 +13,23 @@ namespace DeviceService {
 struct RegistrationError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
+struct ReleaseError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 struct Endpoint {
     QString serial, adapter;
     QHostAddress local, remote;
     quint32 index=0;
+    QByteArray leaf{}; // Per-connection CX3 certificate fingerprint. Never persisted.
 };
 struct Identity {
     Endpoint endpoint;
     QString instance, boot, epoch;
     bool active=false;
     QList<int> modes;
+    QJsonObject product{};
+    CxwlDepthDeviceCapabilities capabilities{};
 };
 struct Capture {
     Identity identity;
@@ -32,10 +39,13 @@ struct Capture {
 };
 QList<Endpoint> attached();
 Identity inspect(const QString &serial={});
+Identity inspectEndpoint(const Endpoint &endpoint);
+QString inspectFirmwareBuild(const Identity &identity);
 RvDeviceProfile profile(const Identity &,const QVector<RvDeviceProfile> &);
 void enroll(const Identity &);
 QString hostAuthorizationId(const Identity &);
-Capture start(const RvDeviceProfile &,int mode,const QString &generation,const QString &expectedBoot);
+Capture start(const RvDeviceProfile &,int mode,const QString &generation,const QString &expectedBoot,
+              bool imu,const QString &store);
 void stop(const Capture &);
 void heartbeat(const Capture &);
 QJsonObject manage(const RvDeviceProfile &,const QByteArray &operation);

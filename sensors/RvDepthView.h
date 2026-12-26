@@ -31,6 +31,8 @@ public:
   nativeRotation=(degrees%360+360)%360;refreshHover();update();
  }
  int nativeDisplayRotationDegrees()const{return nativeRotation;}
+ void setNativeMirror(bool mirror){nativeMirror=mirror;refreshHover();update();}
+ bool nativeMirrorEnabled()const{return nativeMirror;}
  QSizeF presentationSize()const{return image.isNull()?QSizeF(CXWL_DEPTH_WIDTH,CXWL_DEPTH_HEIGHT):QSizeF(image.size());}
  QRect displayedSourceRect()const{return image.rect();}
  bool setDepth(const QByteArray& bytes,const QJsonObject& metadata);
@@ -92,13 +94,14 @@ private:
   QTransform transform;transform.translate(available.center().x(),available.center().y());
   // Mirror the final rotated native view horizontally in screen coordinates.
   // The same transform is inverted for hover; samples and saved pixels stay raw.
-  transform.scale(-1,1);
+  if(nativeMirror)transform.scale(-1,1);
   transform.rotate((rotation+nativeRotation)%360);transform.scale(scale,scale);transform.translate(-size.width()/2,-size.height()/2);
   return transform;
  }
  ImageHoverTip hoverTip;
  void refreshHover();
  bool held=false;
+ bool nativeMirror=false;
  struct Colorizer;
  std::unique_ptr<Colorizer> colorizer;
  void recolor();

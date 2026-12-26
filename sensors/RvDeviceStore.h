@@ -10,6 +10,8 @@
 struct CXWL_DEPTH_INTERNAL RvDeviceProfile {
     QString id, name, host, serial, publicKey, username = QStringLiteral("root");
     QString servicePin, serviceInstance;
+    // CX3 attachment is session-only and cannot be populated by importing a saved profile.
+    QJsonObject attachedProduct{};
     QString calibration=QLatin1String(RvCalibration::Id), lastConnected;
     int sshPort = 22, cameraMountRotation = 0;
     bool legacyCoordinator = true;

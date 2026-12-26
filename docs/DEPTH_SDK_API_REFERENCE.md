@@ -1,6 +1,6 @@
 # CXWL Depth Camera SDK API 参考
 
-SDK v3.1.2 (3.1.2) / ABI v3 · Windows x64 C/C++ · Windows USB 直连 · 1.0.0-preview.3-usb-direct。46 个公开函数。
+SDK v3.2.0 (3.2.0) / ABI v3 · Windows x64 C/C++ · Windows USB 直连 · 1.0.0-preview.3-usb-direct。59 个公开函数。
 
 相关的数值、配置和函数指针见 [枚举值](#枚举值)、[宏定义](#宏定义)和[回调类型](#回调类型)。
 
@@ -10,7 +10,9 @@ SDK v3.1.2 (3.1.2) / ABI v3 · Windows x64 C/C++ · Windows USB 直连 · 1.0.0-
 
 | 入口 | 适合的场景 | 调用顺序 |
 |---|---|---|
-| `CxwlDepth_Connect` | 首次接入、运行 QuickStart 或快速确认深度和视频可用。SDK 按默认策略选择设备，按需完成 USB 登记并启动采集。 | `CxwlDepth_Connect` → 接收帧 → `CxwlDepth_Disconnect` |
+| `CxwlDepth_OpenSelectedDevice` | 先确认设备能力、安装角度和 IMU，按需开流 | 管理器选机 → `CxwlDepth_GetDeviceCapabilities` → 按需 `CxwlDepth_SetTofMount` → `CxwlDepth_ConfigureStreams` → 订阅 → `CxwlDepth_Start` → 停采并关闭会话 → 关闭管理器 |
+| `CxwlDepth_ConnectByProductSn` | 已签发且可离线核验的 CX101 客户相机。主机无需登记。 | 创建管理器 → `CxwlDepth_ListAttachedDevicesAlloc` → 核对整机号与扫描结果 → `CxwlDepth_ConnectByProductSn` → 读取 `CxwlDepth_GetProductInfoAlloc` 并接收帧 → `CxwlDepth_Disconnect` → 关闭管理器 |
+| `CxwlDepth_Connect` | CX2 首次接入、运行 QuickStart 或快速确认深度和视频可用。SDK 按默认策略选择设备，按需完成 USB 登记并启动采集。 | `CxwlDepth_Connect` → 接收帧 → `CxwlDepth_Disconnect` |
 | `CxwlDepth_ConnectWithOptions` | 应用已选中一台相机、要连接刚检查过的 USB 设备，或现场只允许连接已登记设备。应用明确指定目标和准备策略，SDK 负责连接并启动。 | 填写 `CxwlDepthConnectOptions` → `CxwlDepth_ConnectWithOptions` → 接收帧 → `CxwlDepth_Disconnect` |
 | `CxwlDepth_Open` | 应用需要在采集前配置会话，并自行控制启动时机。例如产线检测软件先选相机和档位，等操作员点击「开始检测」再启动。 | `CxwlDepth_Open` → `CxwlDepth_Subscribe` 或 `CxwlDepth_SubscribeEx` → 按需选择设备及档位 → `CxwlDepth_Start` → 接收帧 → `CxwlDepth_Close` |
 
@@ -90,15 +92,22 @@ Subscribe 提供图像帧，SubscribeEx 还提供深度帧对应的 SNR 和有�
 |---|---|
 | [`CxwlDepthCapabilities`](#cxwldepthcapabilities) | ABI v3 的六档采集能力、图像格式、测量质量数据和会话能力。 |
 | [`CxwlDepthConnectOptions`](#cxwldepthconnectoptions) | 指定一次自动连接的采集档位、设备目标和准备策略。 |
+| [`CxwlDepthDeviceCapabilities`](#cxwldepthdevicecapabilities) | 已选设备支持的流组合。掩码第 mode-1 位对应公开档位 mode。 |
 | [`CxwlDepthDeviceInfo`](#cxwldepthdeviceinfo) | 当前选中设备的档案信息和本会话观察到的标定版本。 |
 | [`CxwlDepthErrorInfo`](#cxwldeptherrorinfo) | 当前线程最近一次同步 API 失败的结果和诊断信息。 |
 | [`CxwlDepthFrame`](#cxwldepthframe) | 视频或深度回调提供的一帧图像及其采集信息。 |
 | [`CxwlDepthFrameEx`](#cxwldepthframeex) | 扩展帧回调提供的基础帧和同帧测量质量图。 |
 | [`CxwlDepthImage`](#cxwldepthimage) | 描述一幅图像的像素缓冲区、尺寸、行跨度和格式。 |
+| [`CxwlDepthImuBatch`](#cxwldepthimubatch) | IMU 批次。指针和样本均仅在本次回调中有效。 |
+| [`CxwlDepthImuSample`](#cxwldepthimusample) | 单个六轴样本，沿传感器自身 XYZ 轴排列。数组步长固定为 80 字节。 |
 | [`CxwlDepthManagerStatus`](#cxwldepthmanagerstatus) | 设备管理器的可操作状态、维护状态及 USB 检查结果标识。 |
+| [`CxwlDepthMotionCapabilities`](#cxwldepthmotioncapabilities) | 所选相机服务的 IMU 能力。imu_modes 的位序为公开档位值减一。 |
+| [`CxwlDepthMotionOptions`](#cxwldepthmotionoptions) | 采集选项。新会话初始为 OFF。 |
+| [`CxwlDepthMotionStatus`](#cxwldepthmotionstatus) | 当前代次的输入、派发和丢样统计。计数单位以字段说明为准。 |
 | [`CxwlDepthOptions`](#cxwldepthoptions) | 分步创建采集会话或指定设备管理器路径时使用的选项。 |
 | [`CxwlDepthPoint`](#cxwldepthpoint) | 点云中一个三维点的坐标，也用来表示标称单位射线的三个分量。 |
 | [`CxwlDepthSessionStatus`](#cxwldepthsessionstatus) | 采集会话的状态快照，包含连接进度、两条数据流状态及切档信息。 |
+| [`CxwlDepthStreamOptions`](#cxwldepthstreamoptions) | 一次选择深度来源、档位及可选六轴流。 |
 | [`CxwlDepthVersionInfo`](#cxwldepthversioninfo) | SDK 的语义版本、ABI 版本和编译时间。 |
 
 ## 接口索引
@@ -108,7 +117,7 @@ Subscribe 提供图像帧，SubscribeEx 还提供深度帧对应的 SNR 和有�
 | [`CxwlDepth_ConnectWithOptions`](#cxwldepth_connectwithoptions) | 以本次请求的显式目标、策略和路径创建并启动会话。 |
 | [`CxwlDepth_GetVersionInfo`](#cxwldepth_getversioninfo) | 查询 SDK 语义版本、ABI 版本和编译时间。 |
 | [`CxwlDepth_GetLastError`](#cxwldepth_getlasterror) | 复制本线程最近一次同步 API 失败。 |
-| [`CxwlDepth_SetLogCallback`](#cxwldepth_setlogcallback) | 设置进程级错误日志回调；空回调关闭日志。 |
+| [`CxwlDepth_SetLogCallback`](#cxwldepth_setlogcallback) | 设置进程级日志回调，空回调关闭日志。 |
 | [`CxwlDepth_GetSessionStatus`](#cxwldepth_getsessionstatus) | 查询指定会话的结构化状态，各连接入口使用同一格式。 |
 | [`CxwlDepth_GetManagerStatus`](#cxwldepth_getmanagerstatus) | 查询结构化管理器状态。 |
 | [`CxwlDepth_GetDeviceInfo`](#cxwldepth_getdeviceinfo) | 查询已选设备档案和最近有效深度帧的标定版本。 |
@@ -149,8 +158,21 @@ Subscribe 提供图像帧，SubscribeEx 还提供深度帧对应的 SNR 和有�
 | [`CxwlDepth_GetStateAlloc`](#cxwldepth_getstatealloc-alloc) | 一次分配并返回会话诊断状态的 UTF-8 JSON 快照。 |
 | [`CxwlDepth_GetUsbStatusAlloc`](#cxwldepth_getusbstatusalloc-alloc) | 一次分配并返回会话 USB 状态的 UTF-8 JSON 快照。 |
 | [`CxwlDepth_ListSavedDevicesAlloc`](#cxwldepth_listsaveddevicesalloc-alloc) | 一次分配并返回已登记设备列表的 UTF-8 JSON 快照。 |
+| [`CxwlDepth_ListAttachedDevicesAlloc`](#cxwldepth_listattacheddevicesalloc) | 在空闲管理器的所有者线程同步枚举已配置 USB 网卡，返回本轮 scan_id 和 devices。 |
+| [`CxwlDepth_QueryFirmwareAlloc`](#cxwldepth_queryfirmwarealloc) | 在管理器所有者线程重新读取当前相机的服务版本，可选核实镜像构建号。 |
+| [`CxwlDepth_ConnectByProductSn`](#cxwldepth_connectbyproductsn) | 使用同一空闲管理器最近一次扫描的 scan_id 和 12 位大写整机 S/N 连接，支持 4-4-4 分组。 |
+| [`CxwlDepth_ApplyDualGreen`](#cxwldepth_applydualgreen) | 启动板端双绿校正或恢复出厂值。仅适用于支持此能力的已签发客户机。 |
+| [`CxwlDepth_GetProductInfoAlloc`](#cxwldepth_getproductinfoalloc) | 取得按号连接时核验的整机、参数及能力快照，使用 CxwlDepth_FreeJson 释放。 |
 | [`CxwlDepth_GetDeviceManagerStateAlloc`](#cxwldepth_getdevicemanagerstatealloc-alloc) | 一次分配并返回设备管理器诊断状态的 UTF-8 JSON 快照。 |
 | [`CxwlDepth_FreeJson`](#cxwldepth_freejson) | 释放任意分配型 JSON 接口返回的字符串。 |
+| [`CxwlDepth_GetMotionCapabilities`](#cxwldepth_getmotioncapabilities) | 核对已选设备并查询 IMU 能力。 |
+| [`CxwlDepth_SetMotionOptions`](#cxwldepth_setmotionoptions) | 停采且空闲时配置 IMU。此操作不会自动开流。 |
+| [`CxwlDepth_SubscribeImu`](#cxwldepth_subscribeimu) | 订阅或取消 IMU 批次，独立于图像和事件回调。 |
+| [`CxwlDepth_GetMotionStatus`](#cxwldepth_getmotionstatus) | 读取当前代次的 IMU 运行状态与统计。 |
+| [`CxwlDepth_OpenSelectedDevice`](#cxwldepth_openselecteddevice) | 在管理器上选定相机，创建停采状态的会话，便于先查能力再开流。 |
+| [`CxwlDepth_GetDeviceCapabilities`](#cxwldepth_getdevicecapabilities) | 查询已选设备的可用传感器、档位和安装角度。 |
+| [`CxwlDepth_SetTofMount`](#cxwldepth_settofmount) | 为已核对的单台设备保存或清除本机 ToF 装配方向。 |
+| [`CxwlDepth_ConfigureStreams`](#cxwldepth_configurestreams) | 核对已选设备支持的组合，一次设置深度来源、档位及可选 IMU。 |
 
 ## CxwlDepth_ConnectWithOptions
 
@@ -204,7 +226,7 @@ CxwlDepthResult CxwlDepth_GetLastError(CxwlDepthErrorInfo *error);
 
 ## CxwlDepth_SetLogCallback
 
-设置进程级错误日志回调；空回调关闭日志。
+设置进程级日志回调，空回调关闭日志。
 
 ```c
 CxwlDepthResult CxwlDepth_SetLogCallback(uint32_t severity, CxwlDepthLogCallback callback, void *user);
@@ -212,7 +234,7 @@ CxwlDepthResult CxwlDepth_SetLogCallback(uint32_t severity, CxwlDepthLogCallback
 
 | 参数 | 方向 | 说明 |
 |---|---|---|
-| `severity` | in | 日志阈值 ERROR、WARNING 或 INFO；当前输出 API 错误。 |
+| `severity` | in | 日志阈值 ERROR、WARNING 或 INFO。选择 INFO 可观察关闭等待，调用方仍须派发事件并重试到返回 OK。 |
 | `callback` | in | 同步日志回调，NULL 禁用；回调中禁止调用 SDK。 |
 | `user` | in | 原样传递给回调的上下文；有效期须覆盖回调订阅。 |
 
@@ -562,11 +584,11 @@ CxwlDepthResult CxwlDepth_RecoverDevice(CxwlDepthDeviceManager *manager, const c
 | 参数 | 方向 | 说明 |
 |---|---|---|
 | `manager` | in | 有效设备管理器，必须在创建它的线程使用。 |
-| `device_id_utf8` | in | CxwlDepth_ListSavedDevicesAlloc 返回的设备标识。 |
+| `device_id_utf8` | in | 旧机用已登记 ID。CX101 客户机传入同一管理器本次扫描中可选设备的 device_id。 |
 
 **返回值** OK 恢复请求已受理；BUSY 仍有采集句柄或操作进行中；DEVICE_NOT_FOUND 设备未登记或未就绪；INVALID_ARGUMENT 参数无效；WRONG_THREAD 线程错误；UNAVAILABLE 无法受理。
 
-**说明** 先 Disconnect 至 OK，再调用本接口。继续 PollDeviceManager，收到 RECOVERY_CHANGED 后通过 CxwlDepth_GetDeviceManagerStateAlloc 查询 recovery 对象。state=ready 表示恢复完成，再用 ConnectWithOptions 启动所需模式。恢复会保留故障证据、核对采集所有权、清理已退出的故障锁，并按需更新配套运行文件。活动采集客户端须先断开。
+**说明** 先调用 Disconnect 至 OK。操作受理后继续 PollDeviceManager，收到 RECOVERY_CHANGED 后通过 CxwlDepth_GetDeviceManagerStateAlloc 查询 recovery 对象。仅 state=ready 表示完成。CX101 客户机只执行固件允许的本机恢复动作，恢复后需重新扫描再按整机号连接。旧机保留故障证据、核对采集所有权、清理已退出的故障锁并按需更新配套运行文件，之后使用 ConnectWithOptions 连接。
 
 ## CxwlDepth_CheckUsb
 
@@ -772,8 +794,8 @@ CxwlDepthResult CxwlDepth_MaintainBoardFiles(CxwlDepthDeviceManager *manager, co
 | 参数 | 方向 | 说明 |
 |---|---|---|
 | `manager` | in | 有效管理器句柄，必须在创建它的线程使用。 |
-| `device_id_utf8` | in | 枚举得到的设备 ID，不使用列表索引。 |
-| `operation` | in | BOARD_REPAIR 修复文件，BOARD_MAINTENANCE 另归档清理旧副本。 |
+| `device_id_utf8` | in | 旧机用已登记 ID。CX101 客户机传入同一管理器本次扫描中可选设备的 device_id。 |
+| `operation` | in | BOARD_REPAIR 执行修复，BOARD_MAINTENANCE 执行维护。CX101 客户机仅执行固件预设动作，操作后需重新扫描。 |
 
 **返回值** OK 已受理；INVALID_ARGUMENT 句柄或参数无效；BUSY 尚未空闲或仍在回调；WRONG_THREAD 非所有者线程；UNAVAILABLE 内部操作失败。DEVICE_NOT_FOUND 登记目标不存在、未就绪或检查 ID 已失效。
 
@@ -883,6 +905,103 @@ CxwlDepthResult CxwlDepth_ListSavedDevicesAlloc(CxwlDepthDeviceManager *manager,
 
 **说明** 该副本独立于句柄和后续查询，有效期至 CxwlDepth_FreeJson。调用方必须恰好释放一次，允许在关闭句柄后或其他线程释放；释放与读取不可并发。字段与 CxwlDepth_ListSavedDevices 相同。
 
+## CxwlDepth_ListAttachedDevicesAlloc
+
+在空闲管理器的所有者线程同步枚举已配置 USB 网卡，返回本轮 scan_id 和 devices。
+
+```c
+CxwlDepthResult CxwlDepth_ListAttachedDevicesAlloc(CxwlDepthDeviceManager *manager, char **json_utf8, uint32_t *byte_count);
+```
+
+| 参数 | 方向 | 说明 |
+|---|---|---|
+| `manager` | in | 空闲的设备管理器。 |
+| `json_utf8` | out | SDK 分配的快照。失败时为 NULL。 |
+| `byte_count` | out | 含结尾 NUL 的字节数。失败时为 0。 |
+
+**说明** 每个接口独立核验，旧机或核验失败的设备不可按整机号选择。调用 CxwlDepth_FreeJson 释放快照。
+
+**返回值** 成功返回 OK。处于离线模式或运行环境不可用时返回 UNAVAILABLE。
+
+## CxwlDepth_QueryFirmwareAlloc
+
+在管理器所有者线程重新读取当前相机的服务版本，可选核实镜像构建号。
+
+```c
+CxwlDepthResult CxwlDepth_QueryFirmwareAlloc(CxwlDepthDeviceManager *manager, const char *sn_utf8, const char *scan_id_utf8, uint32_t flags, char **json_utf8, uint32_t *byte_count);
+```
+
+| 参数 | 方向 | 说明 |
+|---|---|---|
+| `manager` | in | 已完成枚举且空闲的管理器。 |
+| `sn_utf8` | in | 选中的 12 位大写整机 S/N，支持 4-4-4 分组。 |
+| `scan_id_utf8` | in | 同一管理器上最近一次有效的 scan_id。 |
+| `flags` | in | 传 0 只访问相机服务。传 CXWL_DEPTH_FIRMWARE_REQUIRE_BUILD 同时要求核实镜像构建号。 |
+| `json_utf8` | out | 调用 CxwlDepth_FreeJson 释放的 UTF-8 快照。失败时为 NULL。 |
+| `byte_count` | out | 含结尾 NUL 的字节数。失败时为 0。 |
+
+**说明** 只读且同步。成功后同一扫描仍可连接，不会开始采集或登记主机。失败时应重新枚举。
+
+**返回值** 成功返回 OK。换机或扫描过期返回 DEVICE_NOT_FOUND。缺少要求的实读信息返回 UNAVAILABLE。
+
+## CxwlDepth_ConnectByProductSn
+
+使用同一空闲管理器最近一次扫描的 scan_id 和 12 位大写整机 S/N 连接，支持 4-4-4 分组。
+
+```c
+CxwlDepthResult CxwlDepth_ConnectByProductSn(CxwlDepthDeviceManager *manager, const char *sn_utf8, const char *scan_id_utf8, uint32_t mode, CxwlDepthFrameCallback frame, CxwlDepthEventCallback event, void *user, CxwlDepthSession **session);
+```
+
+| 参数 | 方向 | 说明 |
+|---|---|---|
+| `manager` | in | 空闲的设备管理器。 |
+| `sn_utf8` | in | 选定的整机 S/N。 |
+| `scan_id_utf8` | in | 最新一次可用的扫描标识。 |
+| `mode` | in | SDK 的六档模式之一。 |
+| `frame` | in | 可选的借用帧回调。 |
+| `event` | in | 可选事件回调。 |
+| `user` | in | 传给回调的用户指针。 |
+| `session` | out | 成功时返回采集句柄，失败为 NULL。 |
+
+**说明** 启动前同步复核唯一设备、签发证书、启动 ID 和网卡。不登记主机。管理器须保留至断开完成。
+
+**返回值** OK 表示已接受采集请求。重号、换机和过期扫描返回 DEVICE_NOT_FOUND。
+
+## CxwlDepth_ApplyDualGreen
+
+启动板端双绿校正或恢复出厂值。仅适用于支持此能力的已签发客户机。
+
+```c
+CxwlDepthResult CxwlDepth_ApplyDualGreen(CxwlDepthDeviceManager *manager, const char *sn_utf8, const char *scan_id_utf8, uint32_t operation);
+```
+
+| 参数 | 方向 | 说明 |
+|---|---|---|
+| `manager` | in | 所有者线程上的空闲管理器。先完成停采和断开。 |
+| `sn_utf8` | in | 本次扫描的整机号。 |
+| `scan_id_utf8` | in | 最近一次扫描的标识。 |
+| `operation` | in | CXWL_DEPTH_RGB_MEASURE 或 CXWL_DEPTH_RGB_RESTORE_FACTORY。 |
+
+**返回值** OK 表示已受理。目标变化返回 DEVICE_NOT_FOUND。回调重入或正在采集返回 BUSY。
+
+**说明** 继续调用 PollDeviceManager，收到 MAINTENANCE_CHANGED 后读取 maintenance。仅 state=ready 且 rgb_lsc.verified 为真表示完成。
+
+## CxwlDepth_GetProductInfoAlloc
+
+取得按号连接时核验的整机、参数及能力快照，使用 CxwlDepth_FreeJson 释放。
+
+```c
+CxwlDepthResult CxwlDepth_GetProductInfoAlloc(CxwlDepthSession *session, char **json_utf8, uint32_t *byte_count);
+```
+
+| 参数 | 方向 | 说明 |
+|---|---|---|
+| `session` | in | 按整机号连接的采集句柄。 |
+| `json_utf8` | out | SDK 分配的快照。失败时为 NULL。 |
+| `byte_count` | out | 含结尾 NUL 的字节数。失败时为 0。 |
+
+**返回值** 成功返回 OK。旧机或非整机号会话返回 UNAVAILABLE。
+
 ## CxwlDepth_GetDeviceManagerStateAlloc (Alloc)
 
 一次分配并返回设备管理器诊断状态的 UTF-8 JSON 快照。
@@ -916,6 +1035,142 @@ CxwlDepthResult CxwlDepth_FreeJson(char *json_utf8);
 **返回值** OK 已释放或参数为 NULL；INVALID_ARGUMENT 地址不属于尚未释放的 SDK JSON；BUSY 日志回调内重入；UNAVAILABLE 内部异常。
 
 **说明** 可在任意线程、句柄关闭后调用；同一地址只能释放一次。不能与该地址的读取并发。需在卸载共享库前释放所有副本。
+
+## CxwlDepth_GetMotionCapabilities
+
+核对已选设备并查询 IMU 能力。
+
+```c
+CxwlDepthResult CxwlDepth_GetMotionCapabilities(CxwlDepthSession *session, CxwlDepthMotionCapabilities *out);
+```
+
+| 参数 | 方向 | 说明 |
+|---|---|---|
+| `session` | in | 所有者线程上的已选机会话。 |
+| `out` | out | 预先填写 size 的能力结构。 |
+
+**返回值** 旧服务返回 OK 和零掩码。未选机返回 DEVICE_NOT_FOUND，忙时返回 BUSY。
+
+**说明** 此查询需要设备通信。开流时还会重新核对设备和服务能力。
+
+## CxwlDepth_SetMotionOptions
+
+停采且空闲时配置 IMU。此操作不会自动开流。
+
+```c
+CxwlDepthResult CxwlDepth_SetMotionOptions(CxwlDepthSession *session, const CxwlDepthMotionOptions *options);
+```
+
+| 参数 | 方向 | 说明 |
+|---|---|---|
+| `session` | in | 所有者线程上的会话。 |
+| `options` | in | 填写 size 和 profile，未用字段置零。 |
+
+**返回值** 成功返回 OK。旧服务开启 IMU 返回 UNAVAILABLE，运行中返回 BUSY，选项无效返回 INVALID_ARGUMENT。
+
+## CxwlDepth_SubscribeImu
+
+订阅或取消 IMU 批次，独立于图像和事件回调。
+
+```c
+CxwlDepthResult CxwlDepth_SubscribeImu(CxwlDepthSession *session, CxwlDepthImuCallback callback, void *user);
+```
+
+| 参数 | 方向 | 说明 |
+|---|---|---|
+| `session` | in | 所有者线程上的会话。 |
+| `callback` | in | 接收函数，传 NULL 取消。取消后仍需停采才能关闭硬件。 |
+| `user` | in | 自定义指针，传给本回调。 |
+
+**返回值** 成功返回 OK，回调内修改订阅返回 BUSY，跨线程返回 WRONG_THREAD。
+
+## CxwlDepth_GetMotionStatus
+
+读取当前代次的 IMU 运行状态与统计。
+
+```c
+CxwlDepthResult CxwlDepth_GetMotionStatus(CxwlDepthSession *session, CxwlDepthMotionStatus *out);
+```
+
+| 参数 | 方向 | 说明 |
+|---|---|---|
+| `session` | in | 所有者线程上的会话，可在 IMU 回调内读取。 |
+| `out` | out | 预先填写 size 的状态结构。 |
+
+**返回值** 成功返回 OK，结构容量不足返回 BUFFER_TOO_SMALL。
+
+**说明** 停采后保留统计，重新配置或新一代开流时清零。停采完成由 GetSessionStatus 判断。
+
+## CxwlDepth_OpenSelectedDevice
+
+在管理器上选定相机，创建停采状态的会话，便于先查能力再开流。
+
+```c
+CxwlDepthResult CxwlDepth_OpenSelectedDevice(CxwlDepthDeviceManager *manager, const char *identifier_utf8, const char *scan_id_utf8, CxwlDepthSession **session);
+```
+
+| 参数 | 方向 | 说明 |
+|---|---|---|
+| `manager` | in | 空闲的设备管理器，保留至会话关闭。 |
+| `identifier_utf8` | in | 旧机传 ListSavedDevicesAlloc 的设备 ID，客户机传整机 S/N。 |
+| `scan_id_utf8` | in | 旧机必须传 NULL。客户机传最近一次 ListAttachedDevicesAlloc 的 scan_id。 |
+| `session` | out | 成功时返回句柄，失败为 NULL。 |
+
+**返回值** OK 已选机。无效输入返回 INVALID_ARGUMENT，扫描过期或目标变化返回 DEVICE_NOT_FOUND。
+
+**说明** 不自动登记、不启动采集。通过 SubscribeEx 和 SubscribeImu 订阅，配置完成后调用 Start。
+
+## CxwlDepth_GetDeviceCapabilities
+
+查询已选设备的可用传感器、档位和安装角度。
+
+```c
+CxwlDepthResult CxwlDepth_GetDeviceCapabilities(CxwlDepthSession *session, CxwlDepthDeviceCapabilities *out);
+```
+
+| 参数 | 方向 | 说明 |
+|---|---|---|
+| `session` | in | 所有者线程上的会话。 |
+| `out` | out | 填写 size 的输出结构。 |
+
+**返回值** OK 查询成功，结构过小返回 BUFFER_TOO_SMALL，未选机返回 DEVICE_NOT_FOUND，设备不可用返回 UNAVAILABLE。
+
+**说明** 停采时同步核对服务。稳定采集中读取当前代次的快照。切换中或回调内返回 BUSY。
+
+## CxwlDepth_SetTofMount
+
+为已核对的单台设备保存或清除本机 ToF 装配方向。
+
+```c
+CxwlDepthResult CxwlDepth_SetTofMount(CxwlDepthSession *session, uint32_t tof_index, int32_t degrees);
+```
+
+| 参数 | 方向 | 说明 |
+|---|---|---|
+| `session` | in | 停采且空闲的会话。 |
+| `tof_index` | in | 物理 ToF 索引，当前只支持 0。 |
+| `degrees` | in | 0、90 或 CXWL_TOF_MOUNT_UNKNOWN。 |
+
+**返回值** OK 本机设置已更新，角度无效返回 INVALID_ARGUMENT。设备已声明角度时拒绝覆盖并返回 UNAVAILABLE。
+
+**说明** 仅在设备档案旁保存。不会修改相机、原生像素、板端 XYZ 或外参。
+
+## CxwlDepth_ConfigureStreams
+
+核对已选设备支持的组合，一次设置深度来源、档位及可选 IMU。
+
+```c
+CxwlDepthResult CxwlDepth_ConfigureStreams(CxwlDepthSession *session, const CxwlDepthStreamOptions *options);
+```
+
+| 参数 | 方向 | 说明 |
+|---|---|---|
+| `session` | in | 停采且空闲的会话。 |
+| `options` | in | 初始化后的采集选项。 |
+
+**返回值** OK 配置成功，参数无效返回 INVALID_ARGUMENT，不支持的来源或组合返回 UNAVAILABLE。
+
+**说明** 请求失败不会自动改选其他来源或关闭 IMU。成功后仍需调用 Start。
 
 ## 结构体成员
 
@@ -956,6 +1211,22 @@ ABI v3 的六档采集能力、图像格式、测量质量数据和会话能力�
 | `runtime_directory_utf8` | `const char *` | SDK 运行目录的绝对路径。默认使用共享库所在目录或管理器的路径。 |
 | `device_store_utf8` | `const char *` | 设备档案文件的绝对路径。默认使用当前用户档案或管理器的路径。 |
 | `device_id_utf8` | `const char *` | 可选设备标识，仅用于 CXWL_DEPTH_TARGET_SAVED。为 NULL 时使用当前选中的设备。 |
+
+### CxwlDepthDeviceCapabilities
+
+已选设备支持的流组合。掩码第 mode-1 位对应公开档位 mode。
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| `size` | `uint32_t` | 调用前设置为 sizeof(CxwlDepthDeviceCapabilities)。 |
+| `platform` | `uint32_t` | CXWL_PLATFORM_*，未声明时为 UNSPECIFIED。 |
+| `rgb_count` | `uint32_t` | 可用的彩色源数量。 |
+| `tof_count` | `uint32_t` | 可用的深度源数量，当前为 1。 |
+| `imu_count` | `uint32_t` | 可用的独立 IMU 数量，当前为 0 或 1。 |
+| `depth_modes` | `uint32_t` | RGB 与主 ToF 可用的档位掩码。 |
+| `imu_modes` | `uint32_t` | 可同时启用独立 IMU 的档位掩码。 |
+| `tof_mount_degrees` | `int32_t` | 主 ToF 相对 RGB 的方向，未知为 -1。 |
+| `mount_source` | `uint32_t` | CXWL_MOUNT_SOURCE_*。 |
 
 ### CxwlDepthDeviceInfo
 
@@ -1030,6 +1301,41 @@ ABI v3 的六档采集能力、图像格式、测量质量数据和会话能力�
 | `row_stride_bytes` | `uint32_t` | 相邻两行起始地址的字节间隔，含行填充。 |
 | `pixel_format` | `uint32_t` | 像素格式，使用 CXWL_DEPTH_PIXEL_* 常量。 |
 
+### CxwlDepthImuBatch
+
+IMU 批次。指针和样本均仅在本次回调中有效。
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| `size` | `uint32_t` |  |
+| `count` | `uint32_t` | 结构字节数及 samples 数组长度。 |
+| `session_epoch` | `uint64_t` | 与图像流共用的会话代次。 |
+| `capture_generation_utf8` | `const char *` | 借用的板端采集代次字符串。 |
+| `imu_epoch` | `uint32_t` |  |
+| `discontinuity` | `uint32_t` | IMU 连续区间编号、批次前的中断标志。 |
+| `first_sequence` | `uint64_t` |  |
+| `known_missing_before` | `uint64_t` | 首个序号和本批之前已知的缺失样本数。 |
+| `fifo_done_ns` | `uint64_t` | 板端读完该批 FIFO 的单调时间，不代表单样本测量时间。 |
+| `samples` | `const CxwlDepthImuSample *` | 按序号排列的样本。 |
+
+### CxwlDepthImuSample
+
+单个六轴样本，沿传感器自身 XYZ 轴排列。数组步长固定为 80 字节。
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| `sequence` | `uint64_t` | 当前采集代次内的样本序号。 |
+| `timestamp_ns` | `uint64_t` | 板端单调时间估计，须检查 TIME_VALID。 |
+| `earliest_ns` | `uint64_t` |  |
+| `latest_ns` | `uint64_t` | 估计区间，须检查 INTERVAL_VALID。 |
+| `tick24` | `uint32_t` |  |
+| `flags` | `uint32_t` | 24 位芯片计数器及时间标志位。 |
+| `gyro_raw[3]` | `int16_t` |  |
+| `accel_raw[3]` | `int16_t` | 有符号原始读数。 |
+| `gyro_rad_s[3]` | `float` | 角速度，弧度每秒。 |
+| `specific_force_m_s2[3]` | `float` | 比力，米每二次方秒，包含静止时的重力响应。 |
+| `reserved` | `uint32_t` | 保留为零。 |
+
 ### CxwlDepthManagerStatus
 
 设备管理器的可操作状态、维护状态及 USB 检查结果标识。
@@ -1041,6 +1347,60 @@ ABI v3 的六档采集能力、图像格式、测量质量数据和会话能力�
 | `can_manage` | `uint32_t` | 为 1 时，管理器空闲并可管理设备。 |
 | `maintenance_running` | `uint32_t` | 为 1 时，板端文件维护正在执行。 |
 | `usb_check_id` | `uint64_t` | 当前管理器签发的 USB 检查 ID。停止或登记库变化后失效，无有效结果时为 0。 |
+
+### CxwlDepthMotionCapabilities
+
+所选相机服务的 IMU 能力。imu_modes 的位序为公开档位值减一。
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| `size` | `uint32_t` | 调用方设置为 sizeof(CxwlDepthMotionCapabilities)。 |
+| `protocol_version` | `uint32_t` | 0 表示服务未提供 IMU，1 表示支持当前批次格式。 |
+| `imu_modes` | `uint32_t` | 支持的深度档位位图。硬件是否就绪需在开流时检查。 |
+| `reserved_modes` | `uint32_t` | 保留为零。 |
+| `axes` | `uint32_t` |  |
+| `tick_bits` | `uint32_t` |  |
+| `batch_capacity` | `uint32_t` | 轴数、计数器位数及每批最大样本数。 |
+| `reserved` | `uint32_t` | 保留为零。 |
+| `accel_range_g` | `float` |  |
+| `gyro_range_dps` | `float` | 正向满量程，单位为 g 和度每秒。 |
+| `accel_si_per_lsb` | `double` |  |
+| `gyro_si_per_lsb` | `double` | 加速度与角速度的原始值换算系数。 |
+
+### CxwlDepthMotionOptions
+
+采集选项。新会话初始为 OFF。
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| `size` | `uint32_t` | 设置为 sizeof(CxwlDepthMotionOptions)。 |
+| `profile` | `uint32_t` | CXWL_MOTION_OFF 或 CXWL_MOTION_IMU。 |
+| `queue_batches` | `uint32_t` | 1 到 256 批。0 表示默认 64 批。 |
+| `reserved` | `uint32_t` | 必须为零。 |
+
+### CxwlDepthMotionStatus
+
+当前代次的输入、派发和丢样统计。计数单位以字段说明为准。
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| `size` | `uint32_t` |  |
+| `profile` | `uint32_t` |  |
+| `state` | `uint32_t` |  |
+| `imu_epoch` | `uint32_t` | 结构字节数、配置、运行状态、IMU 连续区间编号。 |
+| `session_epoch` | `uint64_t` |  |
+| `last_sequence` | `uint64_t` | 会话代次和最新接收的样本序号。 |
+| `samples_received` | `uint64_t` |  |
+| `samples_dispatched` | `uint64_t` | 接收样本数及所有者线程已从队列取出的样本数。 |
+| `fifo_restarts` | `uint64_t` |  |
+| `pipe_gaps` | `uint64_t` | FIFO 重启次数、板端通道中断次数。 |
+| `host_dropped_samples` | `uint64_t` |  |
+| `invalid_time_samples` | `uint64_t` | 主机队列溢出的样本数及时间无效样本数。 |
+| `source_missing_samples` | `uint64_t` |  |
+| `discarded_on_stop` | `uint64_t` | 板端已知缺失样本数及停采时剩余的样本数。 |
+| `measured_hz` | `double` | 根据板端连续样本数和 FIFO 读完时间计算的平均采样率。 |
+| `queued_batches` | `uint32_t` |  |
+| `queue_high_water` | `uint32_t` | 待派发批数与本代次最大排队批数。 |
 
 ### CxwlDepthOptions
 
@@ -1089,6 +1449,18 @@ ABI v3 的六档采集能力、图像格式、测量质量数据和会话能力�
 | `video_fps` | `double` | 主机按约 1 秒统计窗口更新的视频帧率（帧／秒）。清除视频后为 0。 |
 | `device_id_utf8[128]` | `char` | 当前设备的 UTF-8 标识。 |
 | `board_files_device_id_utf8[128]` | `char` | 需要维护板端文件的设备标识，在 board_files_required 为 1 时读取。 |
+
+### CxwlDepthStreamOptions
+
+一次选择深度来源、档位及可选六轴流。
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| `size` | `uint32_t` | 调用前设置为 sizeof(CxwlDepthStreamOptions)。 |
+| `mode` | `uint32_t` | 公开档位 1 至 6。 |
+| `tof_index` | `uint32_t` | 从 0 开始的物理来源索引。当前仅 0 可用。 |
+| `motion_profile` | `uint32_t` | CXWL_MOTION_OFF 或 CXWL_MOTION_IMU。 |
+| `queue_batches` | `uint32_t` | IMU 队列批数，0 使用默认值，最大 256。 |
 
 ### CxwlDepthVersionInfo
 
@@ -1255,13 +1627,88 @@ SDK 的语义版本、ABI 版本和编译时间。
 
 ### 日志级别和日志阈值
 
-用于 CxwlDepth_SetLogCallback 的阈值和 CxwlDepthLogCallback 的消息级别。阈值接收数值小于或等于它的级别，当前 SDK 输出同步 API 错误日志。
+用于 CxwlDepth_SetLogCallback 的阈值和 CxwlDepthLogCallback 的消息级别。阈值接收数值小于或等于它的级别，同步调用失败按错误级记录，正常等待停采回执按信息级记录。
 
 | 常量 | 取值 | 说明 |
 |---|---|---|
 | `CXWL_DEPTH_LOG_ERROR` | `1` | 错误级，用于报告同步 API 失败。 |
 | `CXWL_DEPTH_LOG_WARNING` | `2` | 警告级阈值，允许错误和警告级别。 |
 | `CXWL_DEPTH_LOG_INFO` | `3` | 信息级阈值，允许错误、警告和信息级别。 |
+
+### 板端双绿校正操作。只允许从相机实采计算或恢复本机出厂值。
+
+| 常量 | 取值 | 说明 |
+|---|---|---|
+| `CXWL_DEPTH_RGB_MEASURE` | `1` | 对准均匀白场，执行采集、试载、校验和提交。 |
+| `CXWL_DEPTH_RGB_RESTORE_FACTORY` | `2` | 恢复该机签发的出厂 IQ，保留身份。 |
+
+### 要求从配套的 USB 维修服务核实镜像构建号。只读，无需密码。
+
+| 常量 | 取值 | 说明 |
+|---|---|---|
+| `CXWL_DEPTH_FIRMWARE_REQUIRE_BUILD` | `1` |  |
+
+### 采集配置。默认关闭 IMU，独立 IMU 流不提供逐帧同步。
+
+| 常量 | 取值 | 说明 |
+|---|---|---|
+| `CXWL_MOTION_OFF` | `0` | 默认只采集 RGB 和 ToF。 |
+| `CXWL_MOTION_IMU` | `1` | 额外启用六轴 IMU，独立派发。 |
+
+### 样本时间标志，可按位组合。只在 TIME_VALID 置位时使用板端单调时间。
+
+| 常量 | 取值 | 说明 |
+|---|---|---|
+| `CXWL_IMU_TIME_VALID` | `1u` | 样本的板端时间估计可用。 |
+| `CXWL_IMU_INTERVAL_VALID` | `2u` | 时间估计的上下界可用。 |
+| `CXWL_IMU_TICK_REJECTED` | `4u` | 芯片计数器未通过相邻样本检查。 |
+| `CXWL_IMU_TIME_WARMUP` | `8u` | 时间拟合仍在收集锚点。 |
+| `CXWL_IMU_NO_FIT` | `16u` | 缺少有效时间拟合。 |
+| `CXWL_IMU_CLOCK_RESET` | `32u` | 连续性中断后重新建立时钟模型。 |
+
+### 批次中断标志，可按位组合。遇到未知损失时应重置积分。
+
+| 常量 | 取值 | 说明 |
+|---|---|---|
+| `CXWL_IMU_FIFO_RESTART` | `1u` | 板端传感器 FIFO 已重启。 |
+| `CXWL_IMU_PIPE_GAP` | `2u` | 板端输出中断。 |
+| `CXWL_IMU_HOST_GAP` | `4u` | 主机队列已淘汰旧批次。 |
+| `CXWL_IMU_UNKNOWN_LOSS` | `8u` | 缺失的总样本数无法确定。 |
+| `CXWL_IMU_SOURCE_GAP` | `16u` | 源序号存在缺口。 |
+
+### IMU 运行状态。时间拟合预热期间可先使用原始值。
+
+| 常量 | 取值 | 说明 |
+|---|---|---|
+| `CXWL_MOTION_IDLE` | `0` | 未采集或已停采。 |
+| `CXWL_MOTION_STARTING` | `1` | 正在启动，等待首批数据。 |
+| `CXWL_MOTION_RAW_READY` | `2` | 已有原始样本，时间有效性须逐项判断。 |
+| `CXWL_MOTION_FAULT` | `5` | 本次 IMU 通道或采集发生故障。 |
+
+### 平台标识。RV1126、RV1103B 仅预留编号，当前实现只接受 RV1103。
+
+| 常量 | 取值 | 说明 |
+|---|---|---|
+| `CXWL_PLATFORM_UNSPECIFIED` | `0` | 旧服务未声明主控。 |
+| `CXWL_PLATFORM_RV1103` | `1` | RV1103 单 ToF。 |
+| `CXWL_PLATFORM_RV1126` | `2` | 预留。 |
+| `CXWL_PLATFORM_RV1103B` | `3` | 预留。 |
+
+### ToF 相对于 RGB 的装配角度，单位为度。与用户的画面旋转设置独立。
+
+| 常量 | 取值 | 说明 |
+|---|---|---|
+| `CXWL_TOF_MOUNT_UNKNOWN` | `-1` | 未配置。传入 SetTofMount 时清除本机选择。 |
+| `CXWL_TOF_MOUNT_0` | `0` | 同向。 |
+| `CXWL_TOF_MOUNT_90` | `90` | 顺时针 90 度。 |
+
+### 当前角度的来源。
+
+| 常量 | 取值 | 说明 |
+|---|---|---|
+| `CXWL_MOUNT_SOURCE_UNKNOWN` | `0` | 方向未知，原生数据仍可用。 |
+| `CXWL_MOUNT_SOURCE_LOCAL` | `1` | 当前设备在本机的显式设置。 |
+| `CXWL_MOUNT_SOURCE_DEVICE` | `2` | 设备服务的明确声明。 |
 
 ## 宏定义
 
@@ -1272,15 +1719,15 @@ SDK 的语义版本、ABI 版本和编译时间。
 | `CXWL_DEPTH_CALL` | `__cdecl` | 指定 SDK 函数和回调的调用约定。定义回调函数时，将此宏放在函数名之前，例如 void CXWL_DEPTH_CALL on_event(...)。 |
 | `CXWL_DEPTH_WIDTH` | `48u` | 48×32 基线档的列数。实际深度和点云宽度取当前帧的 image.width。 |
 | `CXWL_DEPTH_HEIGHT` | `32u` | 48×32 基线档的行数。实际深度和点云高度取当前帧的 image.height。 |
-| `CXWL_DEPTH_VERSION` | `"3.1.2"` | SDK 语义版本字符串。 |
+| `CXWL_DEPTH_VERSION` | `"3.2.0"` | SDK 语义版本字符串。 |
 | `CXWL_DEPTH_VERSION_MAJOR` | `3` | SDK 主版本号。 |
-| `CXWL_DEPTH_VERSION_MINOR` | `1` | SDK 次版本号。 |
-| `CXWL_DEPTH_VERSION_PATCH` | `2` | SDK 修订版本号。 |
+| `CXWL_DEPTH_VERSION_MINOR` | `2` | SDK 次版本号。 |
+| `CXWL_DEPTH_VERSION_PATCH` | `0` | SDK 修订版本号。 |
 | `CXWL_DEPTH_ABI_VERSION` | `3u` | 当前 C 接口的 ABI 版本。首次创建句柄前与 CxwlDepth_AbiVersion() 比较。 |
-| `CXWL_DEPTH_FILE_VERSION` | `3,1,2,0` |  |
-| `CXWL_DEPTH_FILE_VERSION_STRING` | `"3.1.2.0"` |  |
+| `CXWL_DEPTH_FILE_VERSION` | `3,2,0,0` |  |
+| `CXWL_DEPTH_FILE_VERSION_STRING` | `"3.2.0.0"` |  |
 | `CXWL_DEPTH_PRODUCT_NAME` | `"RGBD 深度相机"` |  |
-| `CXWL_DEPTH_RELEASE_DATE` | `"2026-12-12"` |  |
+| `CXWL_DEPTH_RELEASE_DATE` | `"2026-12-24"` |  |
 | `CXWL_DEPTH_COPYRIGHT` | `"Copyright (C) 2026 RGBD Depth Camera SDK authors"` |  |
 
 ## 回调类型
@@ -1317,7 +1764,7 @@ typedef void (CXWL_DEPTH_CALL *CxwlDepthEventCallback)(void *user, uint32_t even
 
 ### CxwlDepthLogCallback
 
-接收 SDK 的同步 API 错误日志。
+接收 SDK 的同步调用及停采进度日志。
 
 ```c
 typedef void (CXWL_DEPTH_CALL *CxwlDepthLogCallback)(void *user, uint32_t severity, const char *message_utf8);
@@ -1326,7 +1773,7 @@ typedef void (CXWL_DEPTH_CALL *CxwlDepthLogCallback)(void *user, uint32_t severi
 | 参数 | 方向 | 说明 |
 |---|---|---|
 | `user` | in | 调用 CxwlDepth_SetLogCallback 时传入的上下文。 |
-| `severity` | in | 本条日志的级别，使用 CXWL_DEPTH_LOG_* 常量。当前消息为错误级。 |
+| `severity` | in | 本条日志的级别，使用 CXWL_DEPTH_LOG_* 常量。正常关闭中等待回执为信息级，错误线程或回调内禁止的操作仍为错误级。 |
 | `message_utf8` | in | 以 NUL 结尾的 UTF-8 日志，包含 API 名和结果说明。地址仅在回调期间有效。 |
 
 在报告错误的线程同步调用。回调中禁止调用 SDK。注册和注销必须与其他线程的 SDK 调用串行。
@@ -1346,6 +1793,15 @@ typedef void (CXWL_DEPTH_CALL *CxwlDepthFrameExCallback)(void *user, const CxwlD
 
 在会话所有者线程调用。基础帧和质量图的缓冲区只在本次回调期间有效。可调用 CxwlDepth_GetSessionStatus 或 CxwlDepth_GetStateAlloc 查询。控制、重新订阅和释放会话必须在回调返回后执行。
 
+### CxwlDepthImuCallback
+
+所有者线程中的独立 IMU 批次回调。异步使用前必须复制。
+
+```c
+typedef void (CXWL_DEPTH_CALL *CxwlDepthImuCallback)(void *user, const CxwlDepthImuBatch *batch);
+```
+
+
 ## 最小采集示例
 
 包含目录为 `SDK/include` 和 `Example/common`，链接 CMake 目标 `CXWL::DepthSdk`。`sample_poll()` 每轮在所有者线程调用 `CxwlDepth_WaitForEvent`。
@@ -1353,7 +1809,7 @@ typedef void (CXWL_DEPTH_CALL *CxwlDepthFrameExCallback)(void *user, const CxwlD
 ```c
 /* QuickStart: connect and print both stream sizes; optionally reconnect once.
  * Requires a camera or a ready saved device. Expected exit code: 0.
- * 用法 / Usage: CxwlDepthQuickStart [board|high] [--reconnect]
+ * 用法 / Usage: CxwlDepthQuickStart [board|high] [--reconnect] [--sn SN]
  * All SDK calls stay on this thread; no Qt development environment is needed. */
 #include "DepthSdk.h"
 #include "SampleSupport.h"
@@ -1391,22 +1847,26 @@ int main(int argc, char **argv)
     sample_console();
     uint32_t mode = CXWL_DEPTH_BOARD;
     int have_mode = 0, reconnect = 0;
+    const char *sn = NULL;
     for (int i = 1; i < argc; ++i) {
-        if (!reconnect && !strcmp(argv[i], "--reconnect")) {
+        if (!sn && !strcmp(argv[i], "--sn") && i + 1 < argc && *argv[i + 1]) {
+            sn = argv[++i];
+        } else if (!reconnect && !strcmp(argv[i], "--reconnect")) {
             reconnect = 1;
         } else if (!have_mode && (!strcmp(argv[i], "board") || !strcmp(argv[i], "high"))) {
             have_mode = 1;
             mode = !strcmp(argv[i], "high") ? CXWL_DEPTH_BOARD_HIGH_ACCURACY : CXWL_DEPTH_BOARD;
         } else {
-            fputs("用法 / Usage: CxwlDepthQuickStart [board|high] [--reconnect]\n", stderr);
+            fputs("用法 / Usage: CxwlDepthQuickStart [board|high] [--reconnect] [--sn SN]\n", stderr);
             return 2;
         }
     }
     if (!sample_logging()) return 1;
     Capture capture = {0};
+    CxwlDepthDeviceManager *manager = NULL;
     CxwlDepthSession *session = NULL;
-    CxwlDepthResult r = CxwlDepth_Connect(mode, on_frame, NULL, &capture, &session);
-    if (r) { sample_failure(NULL, "Connect", r); return 1; }
+    CxwlDepthResult r = sample_connect(&manager, sn, mode, on_frame, NULL, &capture, &session);
+    if (r) { sample_failure(NULL, "Connect", r); sample_close_manager(&manager); return 1; }
     int success = wait_frames(session, &capture);
     if (success && reconnect) {
         capture.video_received = capture.depth_received = 0;
@@ -1414,7 +1874,7 @@ int main(int argc, char **argv)
         if (r) { sample_failure(session, "Reconnect", r); success = 0; }
         else success = wait_frames(session, &capture);
     }
-    if (!sample_disconnect(&session)) success = 0;
+    if (!sample_disconnect(&session) || !sample_close_manager(&manager)) success = 0;
     return success ? 0 : 1;
 }
 ```
@@ -1456,9 +1916,13 @@ static void CXWL_DEPTH_CALL receive(void *user, const CxwlDepthFrameEx *packet)
     }
     sample->sequence = packet->frame.sequence; sample->received = 1;
 }
-int main(void)
+int main(int argc, char **argv)
 {
+    const char *sn = NULL;
+    if (argc == 3 && !strcmp(argv[1], "--sn") && *argv[2]) sn = argv[2];
+    else if (argc != 1) { fputs("CxwlDepthQuality [--sn SN]\n", stderr); return 2; }
     sample_console();
+    CxwlDepthDeviceManager *manager = NULL;
     CxwlDepthSession *session = NULL;
     CxwlDepthCapabilities caps = {0}; caps.size = sizeof(caps);
     Sample sample = {0};
@@ -1472,7 +1936,7 @@ int main(void)
     sample.metres = (float *)calloc(count, sizeof(float));
     sample.snr = (unsigned char *)malloc(count); sample.valid = (unsigned char *)malloc(count);
     if (!sample.metres || !sample.snr || !sample.valid) goto cleanup;
-    r = CxwlDepth_Connect(CXWL_DEPTH_BOARD, NULL, NULL, NULL, &session);
+    r = sample_connect(&manager, sn, CXWL_DEPTH_BOARD, NULL, NULL, NULL, &session);
     if (r) { sample_failure(NULL, "Connect", r); goto cleanup; }
     r = CxwlDepth_SubscribeEx(session, receive, NULL, &sample);
     if (r) { sample_failure(session, "SubscribeEx", r); goto cleanup; }
@@ -1497,7 +1961,7 @@ int main(void)
         else sample_depth_help();
     } else fputs("质量帧超时或布局不匹配 / No quality frame before timeout, or image layout mismatch.\n", stderr);
 cleanup:
-    if (!sample_disconnect(&session)) success = 0;
+    if (!sample_disconnect(&session) || !sample_close_manager(&manager)) success = 0;
     free(sample.metres); free(sample.snr); free(sample.valid);
     return success ? 0 : 1;
 }
@@ -1529,6 +1993,80 @@ cleanup:
 | PDB / Program Database | 用于还原匹配 Windows 二进制调用栈的调试符号文件。 |
 | ABI / Application binary interface | 二进制调用与结构布局契约。本版为 ABI v3。 |
 | 分段时延 / Bounded segment latency | 板端完整帧发布至 SDK 回调的时间区间估计，不包含完整光学成像链路。 |
+
+## 设备能力与 ToF 安装角度
+
+同一套 SDK 可连接不同装配的相机。先按设备身份选机，再按设备支持的流组合启动。安装方向、是否启用 IMU 和显示角度分别设置。
+
+### 选择配置
+
+| 相机 | 安装角度 | 开流选择 |
+|---|---|---|
+| RV1103，RGB 与单 ToF，同向安装 | 0° | `tof_index = 0`，`CXWL_MOTION_OFF` |
+| RV1103，RGB 与单 ToF，旋转安装 | 90° | `tof_index = 0`，`CXWL_MOTION_OFF` |
+| RV1103，RGB、单 ToF 与 IMU | 依该台实际装配确定 | 默认双流。需要六轴数据时，检查所选档位的 `imu_modes`，再请求 `CXWL_MOTION_IMU` |
+| 方向尚未确认 | 未知（-1） | 可采集原生深度、质量图和 XYZ。暂不使用带方向假设的投影 |
+
+角度描述 **ToF 相对 RGB 的物理安装方向**。按原生 ToF 网格到右手 RGB 光学平面的方向约定，0° 时 ToF 的 +X 轴大致指向 RGB 的 +X，90° 时指向 RGB 的 +Y（图像平面向下，顺时针）。输出 RGB 的镜像、整机安装旋转和 Viewer 的用户显示设置均单独处理。若装配实际是反方向的 90°，请保持未知并核对外参。
+
+### 首次设置及读回
+
+Windows Viewer 用户先停采，在「设备管理」中选中已登记的相机，单击「ToF 安装角度」。设置前核对实际装配，选择 0° 或 90°，也可清除。显示面板的「输入角度」只改变预览。更换设备后按各自的设置显示。
+
+命令行在示例的 `bin` 目录运行。Windows 可加 `.exe`，Linux 在程序名前加 `./`。将 `ID` 替换为 `list` 返回的已登记设备 ID。对支持整机号选机的构建和设备，改用 `profile-sn` 及机身整机号 `SN`。下例各行是独立操作。
+
+```text
+CxwlDepthDeviceManagement list
+CxwlDepthDeviceManagement profile ID
+CxwlDepthDeviceManagement profile ID 0
+CxwlDepthDeviceManagement profile ID 90
+CxwlDepthDeviceManagement profile ID clear
+CxwlDepthDeviceManagement attached
+CxwlDepthDeviceManagement profile-sn SN
+CxwlDepthDeviceManagement profile-sn SN 90
+```
+
+不带角度只查询。设置后命令会读回结果，`tof_mount_degrees` 为 -1、0 或 90，`mount_source` 的 0、1、2 分别代表未知、本机设置、设备声明。设备明确上报方向时，以设备为准，拒绝本机覆盖。`clear` 只清除本机设置。型号、料号、整机号前缀及 IMU 能力都不能证明安装方向。
+
+本机设置保存在设备登记文件旁的同名 `.mounts` 目录，使用 USB 序列号和核验过的设备身份共同绑定。设置不会写入相机或更改登记文件。换主机、使用另一套档案路径、重新签发身份或更换服务实例后，先重新查询。文件缺失、损坏或身份不一致时按未知处理。
+
+### 开发接入
+
+1. 创建 `CxwlDepth_OpenDeviceManager` 管理器。已登记设备取 `CxwlDepth_ListSavedDevicesAlloc` 返回的 ID，扫描标识传 `NULL`。整机号设备从 `CxwlDepth_ListAttachedDevicesAlloc` 取得最新扫描标识，与整机号一起使用。复制需要的字符串并用 `CxwlDepth_FreeJson` 释放返回数据。
+2. 调用 `CxwlDepth_OpenSelectedDevice` 创建停采会话。此操作不会改写默认登记选择。扫描标识只用于当前选择，身份或能力变化时请重新扫描。
+3. 调用 `CxwlDepth_GetDeviceCapabilities` 查询当前设备。`CxwlDepth_GetCapabilities` 始终描述 SDK 整体能力。旧服务未上报平台时 `platform` 为 `CXWL_PLATFORM_UNSPECIFIED`，仍按已验证的单源协议工作。
+4. 需要设置角度时，在停采且空闲时调用 `CxwlDepth_SetTofMount`，再查询确认。后续运行无需重复设置。程序不要在启动时自动填入默认角度。
+5. 用 `CxwlDepth_ConfigureStreams` 一次选好档位、ToF 索引和 IMU 开关，安装回调，调用 `CxwlDepth_Start`。若请求失败，检查错误码和设备能力，原选择不变。不要将失败当作已自动降级。
+6. 在所有者线程派发事件，等待视频和深度就绪。停采时继续派发直到确认释放，关闭会话后再关闭管理器。详细调用见 C 和 C++ 的 `Imu` 示例。
+
+`depth_modes` 和 `imu_modes` 使用同一套位定义。档位 1 至 6 分别对应从最低位开始的六位。仅当 `mode` 在 1 至 6 之间时计算 `1u << (mode - 1)`。例如 63 表示六档均可用，2 表示仅档位 2 可用。IMU 采集还需要启动回执和有效样本，设备能力声明不能代替运行状态。
+
+以下 C 片段接收一个已选定且停采的会话。双流调用传 `with_imu = 0`。三流调用传非零值。
+
+```c
+static CxwlDepthResult select_streams(CxwlDepthSession *camera, uint32_t mode, int with_imu)
+{
+    CxwlDepthDeviceCapabilities caps = {0};
+    caps.size = sizeof(caps);
+    CxwlDepthResult result = CxwlDepth_GetDeviceCapabilities(camera, &caps);
+    if (result != CXWL_DEPTH_OK) return result;
+    if (mode < 1 || mode > 6) return CXWL_DEPTH_INVALID_ARGUMENT;
+    const uint32_t bit = 1u << (mode - 1);
+    if (!(caps.depth_modes & bit) || (with_imu && !(caps.imu_modes & bit)))
+        return CXWL_DEPTH_UNAVAILABLE;
+    CxwlDepthStreamOptions request = {sizeof(request), mode, 0,
+        with_imu ? CXWL_MOTION_IMU : CXWL_MOTION_OFF, 0};
+    return CxwlDepth_ConfigureStreams(camera, &request);
+}
+```
+
+C++17 对应 `cxwl::Session(manager.get(), identifier, scan_id)`、`device_capabilities()`、`set_tof_mount(degrees)` 和 `configure_streams(mode, motion)`。仅使用原有双流的应用可继续通过 `CxwlDepth_Connect` 启动。使用新入口的程序需要同时更新头文件和运行库。
+
+### 数据和配准
+
+深度帧元数据中的 `tof_index`、`tof_mount_degrees` 和 `tof_mount_source` 记录本次采集的来源和方向。SDK 保留原生行列、径向距离、SNR、有效位和板端同帧 XYZ。拼接或投影必须使用对应装配、镜头和工作分辨率的实测标定。不要将显示旋转重复施加到 XYZ，也不要把 ToF 角度用于旋转 IMU 轴。
+
+当前只提供 ToF 索引 0。RV1126、RV1103B 及第二路 ToF 为扩展预留，当前版本没有这些平台的采集支持。请求未实现的来源会返回 `CXWL_DEPTH_UNAVAILABLE`。
 
 ## 图像、测量质量与坐标
 
@@ -1628,9 +2166,49 @@ SDK 从相机接收 ToF 坐标系的 XYZ。随包的独立配准示例提供普�
 
 质量图示例见[复制深度与测量质量](#复制深度与测量质量)。
 
+## 六轴 IMU 采集
+
+两份示例都订阅 RGB、深度和六轴回调，在同一会话代次内收到三路数据后输出计数。示例显式选择 256 批队列，库默认值仍为 64 批。出现缺口时，连续 IMU 样本数重新累计。输出的三路计数表示该代次的接收情况，不代表曝光或积分时刻同步。
+
+### 使用条件
+
+SDK 3.2.0 在 ABI v3 上增加四个 IMU 入口。原有 RGB、深度、SNR、有效图、板端 XYZ 和停采接口保持原布局和语义。未设置时为 `CXWL_MOTION_OFF`。仅能从配有 IMU 且采集服务支持该扩展的相机获取六轴数据。应用部署时请使用配套的共享库，旧版 3.1.2 库没有新符号。
+
+推荐用 `CxwlDepth_OpenSelectedDevice` 选机，`CxwlDepth_GetDeviceCapabilities` 查询当前相机，`CxwlDepth_ConfigureStreams` 同时指定档位和 IMU。示例 `CxwlDepthImu`、`CxwlDepthCppImu` 支持 `--id ID`、`--sn SN` 和 `RUNTIME REGISTRY SAVED_DEVICE_ID` 三种参数。前两种使用当前用户的默认档案。切换相机或重新创建会话后，按新设备能力重新选择。IMU 有无和 ToF 安装方向相互独立。
+
+| 接口 | 如何使用 |
+|---|---|
+| `CxwlDepth_GetMotionCapabilities` | 选机后查询。`imu_modes & (1u << (mode - 1))` 判断当前公开档位。旧服务正常返回零掩码。 |
+| `CxwlDepth_SetMotionOptions` | 停采且空闲时切换 `CXWL_MOTION_OFF` 和 `CXWL_MOTION_IMU`。显式要求 IMU 时，旧服务返回 `CXWL_DEPTH_UNAVAILABLE`。 |
+| `CxwlDepth_SubscribeImu` | 设置独立的批次回调及用户指针。传 `NULL` 取消订阅。 |
+| `CxwlDepth_GetMotionStatus` | 读取采样率、队列、时间质量和缺口统计。停采后仍可查询上一次结果。 |
+
+传给接口的结构先清零，再填 `size`。所有操作和回调在会话所有者线程执行。通过 `CxwlDepth_Open` 创建初始停止的会话，使用 `CxwlDepth_SelectDevice` 选择已登记 ID，然后设置档位、查询能力、设置选项、订阅并 `CxwlDepth_Start`。正在采集的会话须先调用 `CxwlDepth_Stop`，继续派发直到 `GetSessionStatus` 报告 `STOPPED` 且 `busy == 0`。使用 `CxwlDepth_Connect` 等自动开流接口时也遵循此规则。原有程序无需修改即可继续采集双流。
+
+### 数据与时钟
+
+- IMU 和图像共用采集会话，独立传输。IMU 开启后仍可同时读取板端点云。使用标准相机时序，不提供逐帧匹配、绝对姿态或曝光同步保证。
+- 按 `count` 消费一批内的全部样本。当前服务每批 24 个，约每秒 1,720 个样本。将 `samples` 和 `capture_generation_utf8` 在回调返回前复制出来。将采集代次、`session_epoch`、`imu_epoch` 和 `sequence` 一起用于去重。切档、重连或重启后重建积分状态。
+- 坐标按芯片自身 XYZ 轴排列。角速度输出 rad/s，比力输出 m/s²。原始整数乘能力结构中的系数即可复原换算。未应用零偏、温漂、重力补偿或相机外参。静止时比力通常包含重力响应。
+- `tick24` 是会回绕的芯片计数。`timestamp_ns` 是按板端单调时钟拟合的估计。`TIME_VALID` 置位时才使用它。`INTERVAL_VALID` 置位时才读取 `earliest_ns` 和 `latest_ns`。时间无效时仍可使用六轴原始值。前 46 批用于预热，还需后一批检查相邻样本。`fifo_done_ns` 是读完 FIFO 的时刻。不同流的时间字段不能直接相减来认定物理同步。
+
+### 队列和故障
+
+`CxwlDepth_WaitForEvent` 或宿主事件循环推动回调。接收线程持续读入，默认队列为 64 批，可选 1 至 256 批。队列满时淘汰最早的整批，并将 `CXWL_IMU_HOST_GAP` 和已知缺失量传给后续批次。统计中的 `samples_dispatched` 表示所有者线程已取出的样本数，取消回调后仍会排空。回调内可读状态，禁止停采或嵌套派发。
+
+`CXWL_IMU_FIFO_RESTART` 表示传感器 FIFO 重新启动，`CXWL_IMU_PIPE_GAP` 表示板端输出中断，`CXWL_IMU_SOURCE_GAP` 表示序号证明存在缺口。出现 `CXWL_IMU_UNKNOWN_LOSS` 时，`known_missing_before` 仅为已知部分。发生中断后应重置滤波器和积分，等待新的连续数据。
+
+开流和停采均为异步操作。`CXWL_MOTION_RAW_READY` 表示收到原始批次，时间是否有效仍逐样本判断。明确开启 IMU 后若通道中断，状态进入 `CXWL_MOTION_FAULT` 并停止本代次。读取 `CxwlDepth_GetStateAlloc` 获取诊断。正常停采后 `discarded_on_stop` 包含待拟合的最后一批及尚未派发的队列，不计为传输丢样。再次启动前请确认停采回执。
+
+### C 与 C++ 示例
+
+两份示例都使用 48×32 普通模式。C 版本展示 `CxwlDepth_ConfigureStreams` 和回调，C++ 版本使用 `cxwl::Session` 的 `device_capabilities()`、`configure_streams()`、`subscribe_imu()` 和 `motion_status()`。传入三个位置参数时，前两项依次为运行库目录和设备档案文件的绝对路径，第三项为已登记的设备 ID。
+
 ## 用内参和外参将 ToF 深度配准到彩色图
 
 独立 C++ 示例 `CxwlDepthRgbdOverlay` 把每个有效 ToF 测距点投到 SDK 原始 RGB8 图像，在对应像素画一个绿点。随包参考参数适用于同一光学及装配规格的 SC3336 与 TMF8829、普通 48×32 深度和 2304×1296 彩色输出。装配角度、镜头或图像裁切发生变化时，应复核配准精度。
+
+随附 `tof_to_rgb.json` 标记为 `tof_mount_degrees = 90`。0° 版本须传入 `--calibration` 和该装配的实测参数文件，文件内标明 `tof_mount_degrees = 0`。标定文件中的角度只声明外参适用范围，不能设置设备方向。单改字段无法把 90° 外参转换成 0° 外参。
 
 ### 运行示例
 
@@ -1689,7 +2267,9 @@ u_opt = fx*xd + cx,  v_opt = fy*yd + cy
 
 这套外参将 ToF 原点变换到 RGB 光学系的约 `(-9.14, 7.22, -1.06) mm` 处，两光心相距约 11.69 mm，两根前向光轴夹角约 2.37°。完整三维旋转由 R 给出。
 
-Windows x64、Linux x86-64 和 Linux ARM64 的配准示例共用同一套 ToF 预览方向。先将原生 48×32 深度图顺时针旋转 90°，再对旋转后的图做水平镜像，得到 32×48 的预览图。原生格点 `(u,v)` 显示在 `(v,u)`。将深度配准到彩色图时，直接把同帧的原生 XYZ 传入 `projectToRgb`，由标定参数完成投影。这样每个深度值都与其原生三维点一一对应。
+先用 `CxwlDepthDeviceManagement profile ID` 或 `profile-sn SN` 查询 ToF 相对 RGB 的安装方向。旧服务未声明方向时，在核对实物后显式设置。示例按深度帧元数据选择预览方向。在参考 RGB 水平镜像模型下，0° 保持 48×32，格点 `(u,v)` 显示在 `(47-u,v)`。90° 先顺时针旋转再水平镜像，输出 32×48，格点显示在 `(v,u)`。未知方向保留原生网格。
+
+实时投影要求角度已知、来源为 ToF 0、标定文件的方向与装配相符。条件不足时保留独立预览，禁用叠加，`--save` 返回失败。`--project` 只做离线几何计算，不验证所接相机。直接把同帧原生 XYZ 传入 `projectToRgb`，用完整外参投影一次。方向校验只能发现明显不匹配，最终精度须用实物验证。
 
 RGB 和 ToF 分别采集。示例在同一设备和采集代次中，选择主机接收时刻最接近的 RGB 帧，最大接收时差 120 ms。快速移动的物体可能出现时间错位。检查空间配准时，让有清楚轮廓的目标静止，分别观察近处和远处的有效投影。
 
@@ -1701,7 +2281,7 @@ RGB 和 ToF 分别采集。示例在同一设备和采集代次中，选择主�
 | 项目 | 内容 |
 |---|---|
 | 产品 | RGBD 深度相机 |
-| SDK | 3.1.2（ABI v3） |
+| SDK | 3.2.0（ABI v3） |
 | 相机服务 | RV1103 固定地址完整镜像预装 `1.0.0-preview.3-usb-direct`。 |
 
 
@@ -1725,8 +2305,8 @@ RGB 和 ToF 分别采集。示例在同一设备和采集代次中，选择主�
 
 | 主机与接口 | 相机与验证范围 |
 |---|---|
-| Windows x64，SDK 3.1.2，ABI v3 | RV1103 通过 CX2 USB 直连。SDK 提供六个采集档位，Viewer 提供两个 48×32 档位。 |
-| Linux x86-64 与 Linux ARM64，SDK 3.1.2，ABI v3 | 使用相同的 CX2 协议和六档 C/C++ 接口。查阅对应架构的离线与单机实测回执。 |
+| Windows x64，SDK 3.2.0，ABI v3 | RV1103 通过 CX2 USB 直连。SDK 提供六个采集档位，Viewer 提供两个 48×32 档位。 |
+| Linux x86-64 与 Linux ARM64，SDK 3.2.0，ABI v3 | 使用相同的 CX2 协议和六档 C/C++ 接口。查阅对应架构的离线与单机实测回执。 |
 
 实机验收使用一台相机，比较导出 PLY 与相机传回的同帧 XYZ，并检查有效深度、视频和会话释放。表中的标称测距指标来自传感器数据手册。
 
@@ -2204,14 +2784,16 @@ C 和 C++ 链接同一份 CxwlDepthSdk.lib、加载同一个 DLL，无需分别�
 
 | 示例 | 运行参数 | 演示及输出 |
 |---|---|---|
+| CxwlDepthDeviceManagement | `profile ID` 或 `profile-sn SN`，后面可加 `0`、`90` 或 `clear` | 读取设备能力，显式设置或清除本机 ToF 安装角度 |
+| CxwlDepthImu、CxwlDepthCppImu | `--id ID` 或 `--sn SN` | IMU 适配版先选机再启用运动流，等待有效时间，读取样本并停采 |
+| CxwlDepthRgbdOverlay | `--save overlay.png`，可加 `--sn SN`、`--calibration file.json` | 仅在安装角度与外参匹配时叠加同帧原生 XYZ |
 | CxwlDepthQuickStart | 可选模式 `board` 或 `high`，可选参数 `--reconnect` | 日志、诊断、等待两条流、主动重连、BUSY 关闭 |
 | CxwlDepthQuality | 无 | 检查尺寸和跨度，逐行复制同帧深度、SNR 和有效位，统计可用点并显示首个可用点。无可用点时提示近距离复测 |
 | CxwlDepthPointCloud | `[-Out dir]` | 保存板端 XYZ 点云和同帧径向深度图，需要相机 |
 | CxwlDepthDeviceManagement | list / scan / connect-usb / connect-saved ID / select ID / remove ID / repair ID / maintain ID / recover ID | 列出登记设备，核验 USB 并登记，按 ID 采集指定相机，或执行维护与恢复。两路就绪后打印设备 ID 并释放会话。 |
 | CxwlDepthCppQuickStart | 无 | C++ Session、错误处理、回调中复制、回调外读取副本 |
 | CxwlDepthThreadedCapture | 无 | 工作线程创建、轮询、关闭；消费线程只读副本；最新帧覆盖队列 |
-| CxwlDepthSelfTest | `[-v] [-Report file.json]` | 离线检查公开导出、版本、六档能力和点云接口，并可输出诊断 JSON |
-| CxwlDepthViewer | 无 | Qt Widgets 完整参考程序，SDK 调用集中在 demo/DepthSdkClient.cpp |
+| CxwlDepthViewer | 无 | 预编译的 Qt Widgets 图形程序，支持查看 RGB、深度与点云 |
 | CxwlDepthRgbdOverlay | `--save overlay.png` 或 `--project 0,0,1` | 独立配准示例。把同帧 ToF XYZ 投到 SDK 原始彩色图，Windows 无参数时显示实时窗口。见 [深度与彩色配准](#用内参和外参将-tof-深度配准到彩色图) 。 |
 
 ### 推荐运行顺序
@@ -2220,15 +2802,14 @@ C 和 C++ 链接同一份 CxwlDepthSdk.lib、加载同一个 DLL，无需分别�
 powershell -File Script/verify-sdk.ps1 -Strict
 $out = Join-Path ([IO.Path]::GetTempPath()) ('cxwl-sdk-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $out | Out-Null
-./Example/bin/CxwlDepthSelfTest.exe -v -Report (Join-Path $out 'self-test.json')
-# 接好已登记的相机后执行
+# 首次连接先扫描，核对唯一的目标相机后再登记
+./Example/bin/CxwlDepthDeviceManagement.exe scan
+./Example/bin/CxwlDepthDeviceManagement.exe connect-usb
+# 已登记时从此处开始
+./Example/bin/CxwlDepthDeviceManagement.exe list
 ./Example/bin/CxwlDepthPointCloud.exe -Out $out
 ./Example/bin/CxwlDepthQuickStart.exe board
 ./Example/bin/CxwlDepthQuickStart.exe high --reconnect
-# 接好已登记的相机后执行
-./Example/bin/CxwlDepthPointCloud.exe -Out $out
-./Example/bin/CxwlDepthDeviceManagement.exe scan
-./Example/bin/CxwlDepthDeviceManagement.exe connect-usb
 ```
 
 PointCloud 在 `-Out` 指定的已有目录创建 cloud.ply 与 depth.pgm。省略参数时使用当前目录。PGM 保存大端 16 位毫米值，0 表示无效。该命令行示例的 cloud.ply 以 ASCII 文本写入有效 XYZ，单位米。Viewer 和 `CxwlDepth_SavePointCloudPly` 导出小端二进制 PLY。文件写入失败返回非零。
@@ -2252,7 +2833,7 @@ PointCloud 在 `-Out` 指定的已有目录创建 cloud.ply 与 depth.pgm。省�
 
 | 我要完成的任务 | API／字段 | 参考示例 |
 |---|---|---|
-| 无相机验证运行库 | `CxwlDepth_AbiVersion`、`CxwlDepth_GetCapabilities` | SelfTest |
+| 无相机验证运行库 | `CxwlDepth_AbiVersion`、`CxwlDepth_GetCapabilities` | 使用 `DepthSdk.h` 直接调用 |
 | 快速连接并接收两条流 | `CxwlDepth_Connect`、`CxwlDepth_WaitForEvent`、`frame.stream` | C QuickStart |
 | 连接指定已登记设备 | `CxwlDepth_ConnectWithOptions`、`CXWL_DEPTH_TARGET_SAVED`、`CXWL_DEPTH_CONNECT_SAVED_ONLY` | DeviceManagement connect-saved ID |
 | 检查 USB 后登记 | `CxwlDepth_ScanUsb`、`CxwlDepthManagerStatus.usb_check_id` | DeviceManagement connect-usb |
@@ -2284,12 +2865,12 @@ PointCloud 在 `-Out` 指定的已有目录创建 cloud.ply 与 depth.pgm。省�
 
 ## 构建示例与运行部署
 
-从无需硬件的自检开始，再按应用是否采集和显示来选择运行依赖。
+在包根目录查看 `README.md`，按应用是否采集和显示选择运行依赖。
 ### 系统要求
 
-运行预编译 Viewer 和示例需要 Windows x64。首次安装驱动和配置 USB 网络可能需要管理员权限，已配置的设备可用普通用户运行。构建环境和复现命令记录在包内 `Doc/build-validation.json`。相机和 Windows 版本的适用范围见 [版本兼容矩阵与验收范围](#版本兼容矩阵与验收范围)。
+运行预编译 Viewer 和示例需要 Windows x64。首次安装驱动和配置 USB 网络可能需要管理员权限，已配置的设备可用普通用户运行。
 
-使用直连 USB 数据线与稳定供电。相机 RNDIS 网卡需要 IPv4 地址，并允许访问 TCP 8943。应用接收 RGB8 解码结果与米制深度。部署文件字节数见 Doc/package-size.json。
+使用直连 USB 数据线与稳定供电。相机 RNDIS 网卡需要 IPv4 地址，并允许访问 TCP 8943。应用接收 RGB8 解码结果与米制深度。部署文件字节数见 SDK/runtime-components.json。
 
 ### 包目录
 
@@ -2300,11 +2881,11 @@ PointCloud 在 `-Out` 指定的已有目录创建 cloud.ply 与 depth.pgm。省�
 | SDK/bin | SDK、Qt／FFmpeg／MSVC 运行依赖与 USB 安全通信插件 |
 | SDK/cmake | 版本化 find_package 和导入目标 CXWL::DepthSdk |
 | Example/c、Example/cpp、Example/common | C/C++ 示例及共享诊断函数 |
-| Example/QtViewer | MIT 许可的完整 Qt Widgets 示例源码 |
+| StartCapture.cmd | 启动所选版本的双流或三流示例 |
 | Example/cpp/RgbdOverlay | 独立配准示例及两份标定参数 JSON |
 | Example/bin | 可直接双击的启动器，共用 SDK/bin |
-| Doc/api/Chinese | HTML、唯一完整 Markdown API、JSON schemas |
-| Script | 示例构建、USB 诊断、严格校验和部署清单生成 |
+| Doc | HTML、Markdown、PDF 三种格式的开发手册 |
+| Script | USB 网卡配置、文件完整性核对和部署清单生成 |
 | Licenses | 第三方许可、构建配置和来源材料 |
 
 ### C 与 C++
@@ -2314,29 +2895,20 @@ PointCloud 在 `-Out` 指定的已有目录创建 cloud.ply 与 depth.pgm。省�
 ```powershell
 cmake -S Example -B ../cxwl-build -G "Visual Studio 17 2022" -A x64
 cmake --build ../cxwl-build --config Release
-../cxwl-build/bin/MINIMAL/Release/CxwlDepthSelfTest.exe
 ../cxwl-build/bin/STANDARD/Release/CxwlDepthQuickStart.exe
 ```
 
 MSVC 项目必须使用 UTF-8 源码选项；CMake 导入目标自动传递 /utf-8。C 使用 DepthSdk.h；C++ 可直接用同一接口或 DepthSdk.hpp，不需要另一套 DLL。CMake 3.21+ 的部署脚本逐文件 copy_if_different，避免反复重写未变运行库。
 
-七个示例也可通过 `powershell -File Script/build-examples.ps1 -BuildDirectory ../cxwl-build -RunOfflineTests` 构建并自检。自检输出目录为 `bin/MINIMAL/Release`，采集示例为 `bin/STANDARD/Release`。构建目录放在包外可保持严格清单检查通过。
+控制台示例输出到 `bin/STANDARD/Release`，IMU 适配版另含 C 与 C++ 三流示例。将构建目录放在包外以保持原始目录结构。
 
 ### 独立配准示例
 
-配准示例可单独构建。使用 `Script/build-examples.ps1 -WithRgbdOverlay -QtRoot <Qt目录>`，或在 CMake 配置中传入 `-DCXWL_BUILD_RGBD_OVERLAY=ON` 和 Qt 前缀。Windows 可执行文件位于 `bin/FULL/Release`。运行方式见 [深度与彩色配准](#用内参和外参将-tof-深度配准到彩色图) 。
+配准示例可单独构建。在 CMake 配置中传入 `-DCXWL_BUILD_RGBD_OVERLAY=ON` 和 `-DCMAKE_PREFIX_PATH=Qt安装路径`。Windows 可执行文件位于 `bin/FULL/Release`。运行方式见 [深度与彩色配准](#用内参和外参将-tof-深度配准到彩色图) 。
 
 ### QtViewer
 
-额外需要 Qt 6.11.1 MSVC x64 的 Widgets、Network（及其 Core/Gui 依赖）。点云通过 Qt Widgets 软件光栅绘制，保留深度遮挡、颜色插值、点状／网格、坐标轴与相机交互；无需 Quick 3D、QML 或 OpenGL。
-
-```powershell
-$qtRoot = Read-Host '请输入 Qt 6.11.1 MSVC x64 的安装目录'
-cmake -S Example -B ../cxwl-viewer-build -G "Visual Studio 17 2022" -A x64 -DCXWL_BUILD_QT_VIEWER=ON "-DCMAKE_PREFIX_PATH=$qtRoot"
-cmake --build ../cxwl-viewer-build --config Release
-```
-
-包内 CMake 自动调用所选 Qt 的 windeployqt。完整 Viewer 只链接公开 SDK；SDK 私有实现不进入示例源码。
+客户包包含预编译的 `Example/bin/CxwlDepthViewer.exe`。完整 Viewer 源码随开发仓库维护。运行 Viewer 可查看 RGB、深度和同帧点云，提供两档 48×32 模式。关闭 Viewer 后再运行其他采集程序。
 
 ### 集成应用
 
@@ -2353,9 +2925,9 @@ cxwl_deploy_runtime(MyCameraApp PROFILE STANDARD)
 
 
 
-### 完整性与自检
+### 完整性
 
-在包根目录运行 Script/verify-sdk.ps1 后运行 Example/bin/CxwlDepthSelfTest.exe。前者验证清单内全部文件的 SHA256，后者检查 DLL 可加载、公开导出、版本与六档能力，两者均不访问相机。
+在包根目录运行 `./Script/verify-sdk.ps1 -Strict`，核对清单中的 SHA-256 和额外文件。
 
 ### 分层部署与安装
 
@@ -2399,7 +2971,73 @@ Integration 目录提供 vcpkg overlay 与 Conan 2 本地配方；均读取本�
 
 Linux 使用随包的 `sudo sh Script/cxwl-usb-network configure "$serial"`，其中 `serial` 为机身上的 16 位 USB 序号。网卡就绪后，在 Windows Viewer 的设备管理窗口选择 USB 一键连接，或在 C 程序中调用 `CxwlDepth_Connect`。
 
-### 核对相机与登记
+### CX101 客户版按整机号连接（开发预览）
+
+以下步骤需要支持 CX3 的客户固件、已签发的设备身份及内置相应设备公有信任根的 SDK。普通构建缺少信任根时，设备核验会失败。旧版镜像继续按后文的 CX2 流程接入。
+
+eMRGBD-105 标准装对应设备声明中的型号代码 `EMRGBD-105` 和主机料号 `EMRGBD-105-STD`。两项必须与设备证书和本次读回一致。不能以外观相同、USB 序号相同或其他型号的证书代替。既有 CX101 设备沿用其原型号和配置。
+
+1. 在操作系统中确认 USB 网卡已就绪。配置脚本仍使用 USB 枚举的 16 位硬件序号。它与机身及包装上的 12 位整机 S/N 分开保存。
+2. 在所有者线程创建空闲的设备管理器，调用 `CxwlDepth_ListAttachedDevicesAlloc`。在 `devices` 中只选择 `verified`、`selectable` 均为真的条目。核对 `public_sn`、`model`、`part_no`、`usb_serial` 和当前端口，保存同一快照的 `scan_id`。复制所需值后调用 `CxwlDepth_FreeJson`。
+3. 将同一个管理器、整机号、`scan_id` 和所需模式传入 `CxwlDepth_ConnectByProductSn`。输入接受 12 位大写字符或用短横线分成三组四位。字母排除 I、O，数字为 2 至 9。SDK 会再次核对身份和网卡。占用、重号、启动变化或扫描失效时，应核对实物后重新扫描。
+4. 请求被受理后，用 `CxwlDepth_GetProductInfoAlloc` 获取已核验的整机号、绑定版本、能力、配置摘要、RGB 摘要及来源。继续轮询会话并等待实际出帧。回调中的图像和点云只在本次回调内可用。结束时先完成停采与 `CxwlDepth_Disconnect`，收到 OK 后再释放管理器。
+
+设备管理示例 `CxwlDepthDeviceManagement attached` 做只读扫描，`CxwlDepthDeviceManagement connect-sn <整机号>` 连接并等待双流。C++ 示例 `CxwlDepthCppQuickStart <整机号>` 读取深度和同帧点云。带尖括号的内容需替换为实物标签。CX3 不占用原有板端主机名额，操作也不向旧登记库追加记录。
+
+| 扫描状态 | 含义与操作 |
+| --- | --- |
+| `ready` | 已核验且空闲，再核对标签与能力 |
+| `in_use` | 相机正被占用，先由现有会话释放 |
+| `conflict` | 序号冲突，逐台接入核对，暂停写入 |
+| `unverified` | 网卡、协议或证书核验失败，检查配套版本与物理连接 |
+| `legacy_cx2` | 当前接口为 CX2，按旧流程核对，无法据此推算整机号 |
+
+#### 实读正在运行的固件
+
+在管理器所有者线程先调用 `CxwlDepth_ListAttachedDevicesAlloc`，核对唯一、可选的整机号和当次 `scan_id`。调用 `CxwlDepth_QueryFirmwareAlloc` 后记得用 `CxwlDepth_FreeJson` 释放返回的 JSON。只读查询不会登记主机、开始采集、修改参数或登录维修服务。查询成功后同一轮扫描仍可用于连接。
+
+| 调用 | 访问范围 | 结果 |
+| --- | --- | --- |
+| `flags = 0` | 重新核对 USB 相机服务及其证书 | `service_version` 是实读版本，`image_build` 为 null，`build_verified` 为 false |
+| `flags = CXWL_DEPTH_FIRMWARE_REQUIRE_BUILD` | 另行核对支持该功能的 USB 维修服务 | 只有证书、整机号、修订、硬件号与启动标识全部一致才返回构建号和 `build_verified = true` |
+
+`service_version` 可随服务更新而变化。镜像构建号来自当前系统，不能据此推断整板文件的 SHA-256、上次升级是否验收通过或相机是否符合交付条件。缺少版本、设备尚未完成设置或维修端不可用时，严格查询会失败。请重新扫描，避免沿用上一次查询值。正常采集和仅查服务版本均不连接维修端口。
+
+```text
+CxwlDepthDeviceManagement firmware-sn <SN>
+CxwlDepthDeviceManagement build-sn <SN>
+CxwlDepthCppQuickStart --firmware <SN>
+CxwlDepthCppQuickStart --build <SN>
+```
+
+C++ 可用 `cxwl::query_firmware(manager, sn, scanId)`，第 4 个参数可传 `CXWL_DEPTH_FIRMWARE_REQUIRE_BUILD`。示例须使用附带该扩展的动态库。此前发布的 ABI v3 库没有此新符号。
+
+#### 采集示例按整机号选机
+
+先用 `CxwlDepthDeviceManagement attached` 查找设备，核对机身与扫描结果的 12 位整机号。将下列命令中的 `SN` 替换为实物号码。Windows 下在各示例运行目录中执行，PowerShell 可在程序名前加 `.\`。Linux 使用相应平台的可执行文件。
+
+```text
+CxwlDepthDeviceManagement connect-sn SN
+CxwlDepthQuickStart board --reconnect --sn SN
+CxwlDepthQuickStart high --sn SN
+CxwlDepthCppQuickStart --sn SN
+CxwlDepthQuality --sn SN
+CxwlDepthPointCloud --sn SN -Out .
+CxwlDepthThreadedCapture --sn SN
+CxwlDepthRgbdOverlay --sn SN --save overlay.png
+```
+
+点云和叠加示例会写入文件，请使用可写的空目录。叠加示例需要适配的配准参数，默认示例图不能用作逐台标定结果。每次按号连接都会重新扫描，检查证书和本次持钥证明。找不到、冲突或验签失败时停止，不会切换到其他相机。C++ 快速示例仍接受单个位置参数。其余采集示例省略 `--sn` 时沿用原有 CX2 用法。离线自检不连接设备。
+
+#### 客户维护与双绿校正
+
+停采并完成断开后重新扫描。对具有 `maintenance` 能力的条目，使用本轮的 `device_id` 调用 `CxwlDepth_MaintainBoardFiles` 或 `CxwlDepth_RecoverDevice`。客户固件只执行预设的修复与恢复动作。完成后重新扫描并核对状态。故障恢复不包含整板刷机。
+
+双绿写入要求 `dual_green` 为真。确认机身标签、稳定供电及用户选择后，调用 `CxwlDepth_ApplyDualGreen`。测量前将均匀照明的平整白板充满画面。使用 `CXWL_DEPTH_RGB_MEASURE` 执行本机测量，或使用 `CXWL_DEPTH_RGB_RESTORE_FACTORY` 恢复该机出厂版。设备管理示例分别使用 `calibrate-sn <整机号>`、`restore-sn <整机号>`，二者都会更改相机上的生效参数。
+
+C++ 接口使用 `cxwl::attached_devices(manager.get())` 读取快照。应用解析并核对快照后，在原线程调用 `cxwl::apply_dual_green(manager.get(), sn, scan_id, operation)`。C 和 C++ 都需要继续调用 `CxwlDepth_PollDeviceManager`。从 `CxwlDepth_GetDeviceManagerStateAlloc` 或 `cxwl::manager_state(manager.get())` 获取 `maintenance`。核对 `kind=dual_green`、`state=ready`、`rgb_lsc.verified=true`、`rgb_lsc.trial_loaded=true` 以及预期的 `source`。若回执丢失，重新扫描核对摘要后再决定如何处理，禁止自动重发写入。
+
+### CX2 核对相机与登记
 
 SDK 根据 USB 枚举序号、物理网卡和相机首次启动时生成的设备实例标识核对实物。每个上位机系统用户首次登记时自动生成独立密钥，板端登记其公钥。Windows 私钥保存在当前用户的凭据管理器，Linux 私钥保存在当前用户专用的 `usb-host-authorizations` 目录。分发镜像和 SDK 不包含这些私钥。
 
@@ -2409,7 +3047,7 @@ SDK 根据 USB 枚举序号、物理网卡和相机首次启动时生成的设�
 
 相机直接接入受控上位机的 USB 数据口。SDK 将 CX2 控制和媒体连接绑定到该 USB 网卡，访问 `172.32.0.93:8943`。控制请求使用一次性挑战签名，板端核验已登记的主机公钥、操作权限和采集所有权。控制回执、RGB 和深度数据以明文 TCP 传输。设备识别依赖 USB 直连和标识核对，适用范围为受控的物理链路。工厂包签名使用独立的固件签名密钥。
 
-现行整板镜像预装 `1.0.0-preview.3-usb-direct`。它与 `1.0.0-preview.2-usb-direct` 使用同一个 CX2 协议，已有 USB 直连 SDK 可连接这两版服务。历史 `1.0.0-preview.1` 证书版使用原配 SDK。
+部分整板镜像预装 `1.0.0-preview.3-usb-direct`。它与 `1.0.0-preview.2-usb-direct` 使用同一个 CX2 协议，已有 USB 直连 SDK 可连接这两版服务。历史 `1.0.0-preview.1` 证书版使用原配 SDK。
 
 换用直连版或给同一台相机全擦后，在 Viewer 选择 USB 连接，或使用 SDK 的 `CXWL_DEPTH_CONNECT_PREPARE`。SDK 核对 USB 网卡和机身序号，再按新实例登记。相机名称和本地配置会沿用，重新登记完成后按列表返回的设备 ID 连接。`CXWL_DEPTH_CONNECT_SAVED_ONLY` 适用于已完成登记的实例。维护和校正权限按新主机登记标识重新授予。
 
@@ -2426,7 +3064,7 @@ SDK 根据 USB 枚举序号、物理网卡和相机首次启动时生成的设�
 3. 出现固件不匹配提示时，核对 SDK 与相机服务的配套版本。
 4. 若报告设备实例变化，核对机身序号及刷机记录，通过 USB 连接完成重新登记。
 
-在包根目录运行 PowerShell 脚本 Script/diagnose_cxwl_depth_camera_usb.ps1 取得主机网卡、USB 接口和驱动报告。报告包含本机硬件标识。
+使用 Windows 设备管理器查看 USB 接口和 RNDIS 驱动状态。可在 PowerShell 运行 `Get-NetIPAddress -AddressFamily IPv4` 核对相机网卡的 IP 地址。
 
 ### 维护与标定
 
@@ -2434,7 +3072,11 @@ SDK 根据 USB 枚举序号、物理网卡和相机首次启动时生成的设�
 
 设备登记完成后，从 `CxwlDepth_GetDeviceManagerStateAlloc` 返回的 `usb.host_authorization_id` 读取主机授权标识。每台相机与每个上位机系统用户分别登记。
 
-停止并释放采集会话，再使用设备管理中的维护功能，或启动独立工具 CxwlRgbCalibration.exe 进行 RGB 校正。板端核对受管文件和该主机的独立操作权限。权限不足时联系设备管理员，并提供设备序号及主机授权标识。成功的 RGB 标定可从校正状态、实际 ISP 试载回执及 IQ 摘要复核。
+停止并释放采集会话，再使用设备管理中的维护功能，或启动独立工具 CxwlRgbCalibration.exe 进行 RGB 校正。preview.3 及更早的 USB 直连服务按主机身份核对操作权限。权限不足时联系设备管理员，并提供设备序号及主机授权标识。
+
+preview.4 设备级工位可以在相机上分别开通维护权和 RGB 双绿校正权。开通记录绑定硬件序号和当前相机实例。换电脑后完成正常的 USB 登记即可使用已开通项。早先授予具体主机的权限仍按原登记身份识别，整板全擦后由工位重新开通设备级权限。
+
+成功的 RGB 标定可从校正状态、实际 ISP 试载回执及 IQ 摘要复核。
 
 ## Windows 独立 RGB 校正工具
 

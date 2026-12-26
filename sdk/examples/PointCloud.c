@@ -83,19 +83,34 @@ int POINT_MAIN(int argc, PathChar **argv)
 {
     sample_console();
     if (argc == 2 && path_exact(argv[1], PATH_TEXT("--help")) == 0) {
-        puts("CxwlDepthPointCloud [-Out <directory>]"); return 0;
+        puts("CxwlDepthPointCloud [--sn SN] [-Out <directory>]"); return 0;
     }
     Sample sample = {0};
+    CxwlDepthDeviceManager *manager = NULL;
     CxwlDepthSession *session = NULL;
     int success = 0;
     int next = 1;
+    char number[32];
+    const char *sn = NULL;
+    if (argc >= 3 && path_exact(argv[1], PATH_TEXT("--sn")) == 0) {
+        size_t n = 0;
+        while (argv[2][n]) {
+            if (n + 1 >= sizeof(number) || (unsigned)argv[2][n] > 127u) return 2;
+            number[n] = (char)argv[2][n];
+            ++n;
+        }
+        if (!n) return 2;
+        number[n] = '\0';
+        sn = number;
+        next += 2;
+    }
     const PathChar *directory = PATH_TEXT(".");
     if (argc - next == 2 && path_compare(argv[next], PATH_TEXT("-Out")) == 0) {
         directory = argv[next + 1];
         next += 2;
     }
     if (next != argc) {
-        fputs("用法 / Usage: CxwlDepthPointCloud [-Out <directory>]\n", stderr); return 2;
+        fputs("用法 / Usage: CxwlDepthPointCloud [--sn SN] [-Out <directory>]\n", stderr); return 2;
     }
 #ifdef _WIN32
     const DWORD attributes = GetFileAttributesW(directory);
@@ -107,13 +122,13 @@ int POINT_MAIN(int argc, PathChar **argv)
         fputs("输出目录不存在 / Output directory must exist.\n", stderr); return 2;
     }
     if (!sample_logging()) return 1;
-    CxwlDepthResult r = CxwlDepth_Connect(CXWL_DEPTH_BOARD, receive, NULL, &sample, &session);
-    if (r) { sample_failure(NULL, "Connect", r); return 1; }
+    CxwlDepthResult r = sample_connect(&manager, sn, CXWL_DEPTH_BOARD, receive, NULL, &sample, &session);
+    if (r) { sample_failure(NULL, "Connect", r); sample_close_manager(&manager); return 1; }
     const uint64_t deadline = sample_deadline(SAMPLE_CAPTURE_TIMEOUT_MS);
     while (!sample.received && sample_now_ms() < deadline) if (!sample_poll(session)) break;
     if (sample.received) {
         success = save(&sample, directory);
     } else fputs("等待深度帧超时 / No depth frame received before timeout.\n", stderr);
-    if (!sample_disconnect(&session)) success = 0;
+    if (!sample_disconnect(&session) || !sample_close_manager(&manager)) success = 0;
     return success ? 0 : 1;
 }

@@ -31,6 +31,7 @@ private:
     void syncControls();
     void initializeLabels();
     void selectDevice();
+    void editTofMount();
     void removeDevice();
     void checkBoardFiles();
     void runBoardOperation(BoardOperation operation, const QString &id);
@@ -41,6 +42,7 @@ private:
     DepthSdkClient *const m_session;
     QListWidget *const m_devices;
     QPushButton *const m_usb;
+    QPushButton *const m_mount;
     QPushButton *const m_select;
     QPushButton *const m_remove;
     QPushButton *const m_maintain;

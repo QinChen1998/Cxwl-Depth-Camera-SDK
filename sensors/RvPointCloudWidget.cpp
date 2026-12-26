@@ -242,7 +242,8 @@ void RvPointCloudWidget::editInputAngle()
     if (dialog.exec() != QDialog::Accepted) return;
 
     m_inputAngleDegrees = dialog.intValue();
-    QSettings().setValue(InputAngleKey, m_inputAngleDegrees);
+    QSettings().setValue(m_tofDisplayKey.isEmpty() ? QString::fromLatin1(InputAngleKey)
+                                                 : m_tofDisplayKey, m_inputAngleDegrees);
     syncInputAngle();
     if (m_grid.isValid()) rebuildFrame();
 }
@@ -262,6 +263,9 @@ void RvPointCloudWidget::acceptPoints(const QByteArray &xyz, const QJsonObject &
         clearFrame();
         return;
     }
+    if (ImagePresentation::updateTofAngle(metadata, QString::fromLatin1(InputAngleKey),
+                                          m_tofDisplayKey, m_inputAngleDegrees))
+        syncInputAngle();
     std::memcpy(m_tofPoints.data(), xyz.constData(), xyz.size());
     m_grid = QSize(int(width), int(height));
     rebuildFrame();

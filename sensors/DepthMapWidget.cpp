@@ -81,8 +81,8 @@ DepthMapWidget::DepthMapWidget(QWidget *parent)
     rvLayout->addWidget(m_rvModelCaption);
     rvLayout->addWidget(m_rvModel);
     bool angleValid=false;
-    const auto savedAngle=QSettings().value("depth/nativeTofRotationDegrees",90).toInt(&angleValid);
-    m_nativeTofRotation=angleValid&&savedAngle>=0&&savedAngle<360?savedAngle:90;
+    const auto savedAngle=QSettings().value("depth/nativeTofRotationDegrees",0).toInt(&angleValid);
+    m_nativeTofRotation=angleValid&&savedAngle>=0&&savedAngle<360?savedAngle:0;
     QSettings().setValue("depth/nativeTofRotationDegrees",m_nativeTofRotation);
     m_nativeTofAngle=new QPushButton(m_rvControls);m_nativeTofAngle->setObjectName("rvNativeTofAngle");
     connect(m_nativeTofAngle,&QPushButton::clicked,this,&DepthMapWidget::editNativeTofRotation);
@@ -279,7 +279,9 @@ void DepthMapWidget::editNativeTofRotation()
     dialog.setLabelText(tr("Clockwise angle (0–359°):"));dialog.setIntRange(0,359);dialog.setIntValue(m_nativeTofRotation);
     dialog.setOkButtonText(tr("Apply"));dialog.setCancelButtonText(tr("Cancel"));
     if(dialog.exec()!=QDialog::Accepted)return;
-    m_nativeTofRotation=dialog.intValue();QSettings().setValue("depth/nativeTofRotationDegrees",m_nativeTofRotation);
+    m_nativeTofRotation=dialog.intValue();
+    QSettings().setValue(m_tofDisplayKey.isEmpty() ? QStringLiteral("depth/nativeTofRotationDegrees")
+                                                  : m_tofDisplayKey, m_nativeTofRotation);
     syncNativeTofRotation();
 }
 
@@ -493,6 +495,12 @@ void DepthMapWidget::syncDisplayColors()
 void DepthMapWidget::acceptRvDepth(const QByteArray& depth,const QJsonObject& m)
 {
     if(!m_rvCanvas->setDepth(depth,m)){clearRvDepth(tr("Invalid depth packet"));return;}
+    if (ImagePresentation::updateTofAngle(m, QStringLiteral("depth/nativeTofRotationDegrees"),
+                                          m_tofDisplayKey, m_nativeTofRotation)) {
+        const auto mount = m.value("tof_mount_degrees").toInt(CXWL_TOF_MOUNT_UNKNOWN);
+        m_rvCanvas->setNativeMirror(mount == CXWL_TOF_MOUNT_0 || mount == CXWL_TOF_MOUNT_90);
+        syncNativeTofRotation();
+    }
     m_snapshot = {depth, {}, m, QDateTime::currentDateTimeUtc()};
     updateRvPresentation();
 }
@@ -524,7 +532,7 @@ DepthSnapshot DepthMapWidget::snapshot() const
     result.metadata["display_maximum_m"] = dynamic ? Histogram::MaximumM : m_rvCanvas->displayMaximum();
     result.metadata["display_out_of_range_black"] = !dynamic && m_rvCanvas->blackOutsideRange();
     result.metadata["native_tof_display_rotation_degrees"] = m_nativeTofRotation;
-    result.metadata["native_tof_display_mirror_horizontal"] = true;
+    result.metadata["native_tof_display_mirror_horizontal"] = m_rvCanvas->nativeMirrorEnabled();
     result.metadata["display_rotation_degrees"] = (displayRotationDegrees() + m_nativeTofRotation) % 360;
     return result;
 }

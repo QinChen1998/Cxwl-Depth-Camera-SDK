@@ -47,5 +47,12 @@ Calibration loadCalibration(const QString &path)
     if (c.modelToSdk[2] != affineRow || c.K[2] != affineRow || c.K[0][1] != 0 || c.K[1][0] != 0 ||
         c.K[0][0] <= 0 || c.K[1][1] <= 0)
         throw std::runtime_error("Unsupported RGB optical model");
+    if (root.contains("tof_mount_degrees")) {
+        c.tofMountDegrees = root.value("tof_mount_degrees").toInt(-1);
+        // The first column describes native ToF +X in the RGB optical frame.
+        // A relabelled 90° matrix must never masquerade as a 0° calibration.
+        if (!compatibleMount(c, c.tofMountDegrees))
+            throw std::runtime_error("Invalid tof_mount_degrees or inconsistent ToF-to-RGB rotation");
+    }
     return c;
 }

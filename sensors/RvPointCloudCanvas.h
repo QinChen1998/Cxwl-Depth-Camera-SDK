@@ -35,7 +35,7 @@ private:
     QVector<quint32> m_indices;
     QVector3D m_target{0, 0, -600};
     double m_distance = 900, m_yaw = -25, m_pitch = -18;
-    int m_inputAngle = 90;
+    int m_inputAngle = 0;
     bool m_mesh = false;
     QPointF m_previous;
 };

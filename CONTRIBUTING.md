@@ -32,10 +32,10 @@ git config --local core.hooksPath .githooks
 
 ## GitHub Releases
 
-每个 SDK 版本只发布一个 GitHub Release，标签为 `v<版本号>`，例如 `v3.1.2`。Windows x64、Linux x86-64 和 Linux ARM64 必须来自同一个已合并的 `main` 提交。
+主线以 [sdk/product.json](sdk/product.json) 记录当前 SDK 和 ABI 版本。合并 PR 只更新源码及文档。发布另行授权，使用一个 `v<版本号>` 标签和一个 Release，例如 `v3.2.0`。所有附件必须对应同一份已合并的 `main` 提交。
 
-1. 按 [Windows SDK 本地交付](docs/SOURCE_DISTRIBUTION.md#windows-sdk-本地交付) 验收 ZIP。按 [Linux SDK 本地交付](docs/SOURCE_DISTRIBUTION.md#linux-sdk-本地交付) 分别完成 x64 和 ARM64 的离线、RV1103 实机和成品校验。
-2. 创建一个指向该提交完整 SHA 的发布草稿。上传 Windows 的 `.zip`、Linux 的两个 `.tar.gz` 和三个同名 `.sha256` 文件，共六份附件。校验文件沿用制包工具的格式，Windows 文件名前为一个空格和星号，Linux 文件名前为两个空格。
-3. 从 `main` 运行 **发布三平台 SDK** 工作流，输入该提交的完整 SHA 和三个归档各自的 SHA-256。工作流按 `sdk/product.json` 确定标签，校验六份附件后一次性发布。
+1. 按[本地交付流程](docs/SOURCE_DISTRIBUTION.md#windows-sdk-本地交付)完成三平台离线、实机和成品检查，再[汇总客户目录](docs/SOURCE_DISTRIBUTION.md#汇总三平台客户目录)。各平台的基础版和 IMU 适配版共用该平台的核心库。缺少某一版的验收时，不得用另一版代替。
+2. 建立指向该提交完整 SHA 的草稿。对 `Base` 和 `IMU` 各上传 Windows x64 的 ZIP、Linux x86-64 和 ARM64 的两个 tar.gz，以及每个压缩包同名的 `.sha256` 文件，共十二个附件。保留制包工具的原始文件名和校验文件内容，摘要与文件名之间为两个空格。
+3. 在 `main` 手动运行 **发布三平台 SDK**，输入完整提交 SHA 和六个归档各自的 SHA-256。工作流先核对草稿目标、附件清单和内容，再核对标签与附件是否变化。
 
 发布工作流只能从 `main` 运行。`Releases` 环境要求仓库所有者或任意一位现任管理员审批，审批后复核草稿、提交和资产摘要，再发布到 GitHub。GitHub Releases 同时允许有写权限的账号直接操作，因此普通贡献者使用 fork，仓库写权限仅授予所有者和管理员。仓库发布和更正均走审批流程。

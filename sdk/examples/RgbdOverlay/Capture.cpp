@@ -2,6 +2,8 @@
 #include "SampleSupport.h"
 #include <QColor>
 #include <QEventLoop>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QPainter>
 #include <QTimer>
 #include <algorithm>
@@ -20,7 +22,8 @@ const uchar *row(const CxwlDepthImage &image, unsigned y)
 }
 }
 
-Capture::Capture(const Calibration &calibration) : calibration_(calibration)
+Capture::Capture(const Calibration &calibration, const QByteArray &productSn)
+    : calibration_(calibration), productSn_(productSn)
 {
     clock_.start();
 }
@@ -33,7 +36,16 @@ void Capture::start()
     options.target = CXWL_DEPTH_TARGET_SAVED;
     options.policy = CXWL_DEPTH_CONNECT_SAVED_ONLY;
     try {
-        session_.emplace(options);
+        if (!productSn_.isEmpty()) {
+            manager_.emplace();
+            const auto devices = cxwl::attached_devices(manager_->get());
+            char token[33];
+            if (!sample_scan_id(devices.c_str(), token)) throw std::runtime_error("Missing scan ID");
+            session_.emplace(manager_->get(), productSn_.constData(), token, options.mode, nullptr, nullptr, nullptr);
+        } else {
+            options.device_store_utf8 = sample_store();
+            session_.emplace(options);
+        }
         cxwl::check(CxwlDepth_SubscribeEx(session_->get(), receive, event, this), session_->get());
     } catch (const std::exception &e) {
         error_ = QString::fromUtf8(e.what());
@@ -50,6 +62,7 @@ void Capture::close()
         wait.exec();
     }
     session_.reset();
+    manager_.reset();
 }
 
 QString Capture::error() const
@@ -123,7 +136,10 @@ void Capture::readFrame(const CxwlDepthFrameEx &packet)
     if (mask.data && !layout(mask, CXWL_DEPTH_PIXEL_U8, 48, 32, 1))
         throw std::runtime_error("Invalid depth mask layout");
 
-    Depth next{QImage(48, 32, QImage::Format_RGB32), {}, now, f.sequence};
+    const auto metadata = QJsonDocument::fromJson(QByteArray(f.metadata_json_utf8)).object();
+    const int degrees = metadata.value("tof_mount_degrees").toInt(CXWL_TOF_MOUNT_UNKNOWN);
+    const bool canProject = metadata.value("tof_index") == 0 && compatibleMount(calibration_, degrees);
+    Depth next{QImage(48, 32, QImage::Format_RGB32), {}, now, f.sequence, degrees, canProject};
     next.preview.fill(Qt::black);
     next.pixels.reserve(48 * 32);
     for (unsigned y = 0; y < 32; ++y) {
@@ -134,12 +150,13 @@ void Capture::readFrame(const CxwlDepthFrameEx &packet)
             if (!(range > 0) || !std::isfinite(range)) continue;
             const float hue = 0.69f * std::clamp((range - 0.25f) / 1.75f, 0.f, 1.f);
             next.preview.setPixelColor(int(x), int(y), QColor::fromHsvF(hue, .88f, .94f));
+            if (!canProject) continue;
             CxwlDepthPoint point;
             std::memcpy(&point, row(cloud.image, y) + x * sizeof(point), sizeof(point));
             if (auto pixel = projectToRgb(point, calibration_)) next.pixels.append(*pixel);
         }
     }
-    next.preview = orientTofPreview(next.preview);
+    next.preview = orientTofPreview(next.preview, degrees, canProject && calibration_.modelToSdk[0][0] < 0);
     depth_ = std::move(next);
 }
 
@@ -152,7 +169,8 @@ std::optional<ImagePair> Capture::latestPair() const
     const auto &v = *std::min_element(videos_.begin(), videos_.end(),
         [&](const Video &a, const Video &b) { return skew(a) < skew(b); });
     if (skew(v) > 120) return {};
-    return ImagePair{v.image, depth_->preview, depth_->pixels, v.sequence, depth_->sequence};
+    return ImagePair{v.image, depth_->preview, depth_->pixels, v.sequence, depth_->sequence,
+                     depth_->mountDegrees, depth_->canProject};
 }
 
 QImage overlayImage(const ImagePair &pair)

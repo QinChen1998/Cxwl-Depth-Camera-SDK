@@ -67,7 +67,8 @@ private:
     std::array<CxwlDepthPoint, CXWL_DEPTH_WIDTH * CXWL_DEPTH_HEIGHT> m_tofPoints{};
     QSize m_grid;
     Frame m_latest;
-    int m_inputAngleDegrees = 90;
+    int m_inputAngleDegrees = 0;
+    QString m_tofDisplayKey;
     double m_colorMinimum = PointCloudColorScale::DefaultMinimumM;
     double m_colorMaximum = PointCloudColorScale::DefaultMaximumM;
     bool m_active = false;

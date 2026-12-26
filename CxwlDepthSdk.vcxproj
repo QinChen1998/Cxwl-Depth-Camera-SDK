@@ -48,6 +48,9 @@
       <AdditionalOptions>/PDBALTPATH:%_PDB% %(AdditionalOptions)</AdditionalOptions>
     </Link>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Cx101DeviceRootHeader)' != ''">
+    <ClCompile><PreprocessorDefinitions>CX101_DEVICE_ROOT_HEADER=&quot;$(Cx101DeviceRootHeader)&quot;;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
+  </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(CxwlInstallerBuild)' == 'true'">
     <ClCompile><PreprocessorDefinitions>CXWL_INSTALLER_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions></ClCompile>
   </ItemDefinitionGroup>
@@ -71,8 +74,15 @@
     <ClCompile Include="sdk\windows\DeviceService.cpp"/>
     <ClCompile Include="sdk\windows\CameraTransport.cpp"/>
     <ClInclude Include="sdk\windows\CameraTransport.h"/>
+    <ClInclude Include="sdk\windows\ProductIdentity.h"/>
+    <ClInclude Include="sdk\windows\CustomerCalibration.h"/>
     <ClInclude Include="sdk\windows\DeviceService.h"/>
     <ClInclude Include="sdk\DepthSdk.h"/>
+    <ClInclude Include="sdk\DeviceProfiles.h"/>
+    <ClInclude Include="sdk\TofMountStore.h"/>
+    <ClInclude Include="sensors\RvImuClock.h"/>
+    <ClInclude Include="sensors\RvImuStream.h"/>
+    <ClInclude Include="sensors\RvImuDecoder.h"/>
     <ClInclude Include="sdk\DepthSdkExports.h"/>
     <ClInclude Include="sdk\DepthSdkQt.h"/>
     <ClInclude Include="RuntimeDiscovery.h"/>

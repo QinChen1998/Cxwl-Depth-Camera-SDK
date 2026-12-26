@@ -9,6 +9,8 @@ from pathlib import Path
 # The native search is a prefix index. Give frequent Chinese queries a searchable prefix.
 TOPICS = {
     "sdk_lifecycle": ("连接与释放", ("首帧", "订阅", "回调", "生命周期")),
+    "sdk_device_profiles": ("设备能力与 ToF 安装角度", ("设备能力", "安装角度", "装配方向", "选机", "ToF")),
+    "sdk_motion": ("六轴 IMU 采集", ("IMU", "六轴", "惯性", "加速度", "陀螺仪")),
     "sdk_specifications": ("测量规格", ("帧率", "时延", "探测距离", "重复性", "FPS")),
     "sdk_data": ("数据与坐标", ("点云", "坐标", "质量图", "深度")),
     "sdk_registration": ("深度与彩色配准", ("配准", "内参", "外参", "RgbdOverlay")),

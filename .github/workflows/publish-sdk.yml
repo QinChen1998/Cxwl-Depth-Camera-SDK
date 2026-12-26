@@ -7,16 +7,28 @@ on:
         description: 已验收发布包对应的 main 完整提交 SHA
         required: true
         type: string
-      sha256_windows:
-        description: Windows x64 ZIP 的 SHA-256
+      sha256_base_windows:
+        description: Base · Windows x64 归档的 SHA-256
         required: true
         type: string
-      sha256_x64:
-        description: Linux x64 归档的 SHA-256
+      sha256_base_x64:
+        description: Base · Linux x86-64 归档的 SHA-256
         required: true
         type: string
-      sha256_arm64:
-        description: Linux ARM64 归档的 SHA-256
+      sha256_base_arm64:
+        description: Base · Linux ARM64 归档的 SHA-256
+        required: true
+        type: string
+      sha256_imu_windows:
+        description: IMU · Windows x64 归档的 SHA-256
+        required: true
+        type: string
+      sha256_imu_x64:
+        description: IMU · Linux x86-64 归档的 SHA-256
+        required: true
+        type: string
+      sha256_imu_arm64:
+        description: IMU · Linux ARM64 归档的 SHA-256
         required: true
         type: string
 
@@ -39,27 +51,41 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       SOURCE_COMMIT: ${{ inputs.source_commit }}
-      SHA256_WINDOWS: ${{ inputs.sha256_windows }}
-      SHA256_X64: ${{ inputs.sha256_x64 }}
-      SHA256_ARM64: ${{ inputs.sha256_arm64 }}
+      SHA256_BASE_WINDOWS: ${{ inputs.sha256_base_windows }}
+      SHA256_BASE_X64: ${{ inputs.sha256_base_x64 }}
+      SHA256_BASE_ARM64: ${{ inputs.sha256_base_arm64 }}
+      SHA256_IMU_WINDOWS: ${{ inputs.sha256_imu_windows }}
+      SHA256_IMU_X64: ${{ inputs.sha256_imu_x64 }}
+      SHA256_IMU_ARM64: ${{ inputs.sha256_imu_arm64 }}
     steps:
       - name: 核对三平台归档及校验文件并发布已审批的草稿
         shell: bash
         run: |
           set -euo pipefail
           [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ && "$SOURCE_COMMIT" == "$GITHUB_SHA" ]]
-          [[ "$SHA256_WINDOWS" =~ ^[0-9a-f]{64}$ ]]
-          [[ "$SHA256_X64" =~ ^[0-9a-f]{64}$ && "$SHA256_ARM64" =~ ^[0-9a-f]{64}$ ]]
+          hashes=(
+            "$SHA256_BASE_WINDOWS"
+            "$SHA256_BASE_X64"
+            "$SHA256_BASE_ARM64"
+            "$SHA256_IMU_WINDOWS"
+            "$SHA256_IMU_X64"
+            "$SHA256_IMU_ARM64"
+          )
+          for hash in "${hashes[@]}"; do [[ "$hash" =~ ^[0-9a-f]{64}$ ]]; done
           product=$(gh api "repos/$GH_REPO/contents/sdk/product.json?ref=$SOURCE_COMMIT" --jq '.content' | base64 --decode)
           version=$(jq -er '.sdk_version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' <<< "$product")
           [[ $(jq -r '.display_version' <<< "$product") == "v$version" ]]
           tag="v$version"
-          prefix="Cxwl-Depth-Camera-SDK-$tag"
-          windows_archive="$prefix-windows-x64.zip"
-          x64_archive="$prefix-linux-x64.tar.gz"
-          arm64_archive="$prefix-linux-arm64.tar.gz"
-          names=$(jq -cn --arg win "$windows_archive" --arg x64 "$x64_archive" --arg arm64 "$arm64_archive" \
-            '[$win, $x64, $arm64] | map(., (. + ".sha256")) | sort')
+          archives=(
+            "CXWL-Depth-SDK-$version-Base-Windows-x64.zip"
+            "CXWL-Depth-SDK-$version-Base-Linux-x86-64.tar.gz"
+            "CXWL-Depth-SDK-$version-Base-Linux-ARM64.tar.gz"
+            "CXWL-Depth-SDK-$version-IMU-Windows-x64.zip"
+            "CXWL-Depth-SDK-$version-IMU-Linux-x86-64.tar.gz"
+            "CXWL-Depth-SDK-$version-IMU-Linux-ARM64.tar.gz"
+          )
+          [[ ${#archives[@]} == ${#hashes[@]} ]]
+          names=$(jq -cn --args '$ARGS.positional | map(., (. + ".sha256")) | sort' "${archives[@]}")
 
           draft=$(gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" |
             jq -ce --arg tag "$tag" 'add | map(select(.tag_name == $tag)) | select(length == 1) | .[0] | select(.draft)')
@@ -74,17 +100,17 @@ jobs:
           assets=$(draft_assets <<< "$draft")
 
           verify_archive() {
-            local archive=$1 hash=$2 marker=$3 archive_id checksum_id
+            local archive=$1 hash=$2 archive_id checksum_id
             archive_id=$(jq -r --arg name "$archive" '.[] | select(.name == $name) | .id' <<< "$assets")
             checksum_id=$(jq -r --arg name "$archive.sha256" '.[] | select(.name == $name) | .id' <<< "$assets")
             gh api "repos/$GH_REPO/releases/assets/$archive_id" -H 'Accept: application/octet-stream' > "$RUNNER_TEMP/$archive"
             gh api "repos/$GH_REPO/releases/assets/$checksum_id" -H 'Accept: application/octet-stream' > "$RUNNER_TEMP/$archive.sha256"
-            cmp "$RUNNER_TEMP/$archive.sha256" <(printf '%s %s%s\n' "$hash" "$marker" "$archive")
+            cmp "$RUNNER_TEMP/$archive.sha256" <(printf '%s  %s\n' "$hash" "$archive")
             (cd "$RUNNER_TEMP"; sha256sum --strict --check "$archive.sha256")
           }
-          verify_archive "$windows_archive" "$SHA256_WINDOWS" '*'
-          verify_archive "$x64_archive" "$SHA256_X64" ' '
-          verify_archive "$arm64_archive" "$SHA256_ARM64" ' '
+          for i in "${!archives[@]}"; do
+            verify_archive "${archives[$i]}" "${hashes[$i]}"
+          done
 
           gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" |
             jq -e --arg ref "refs/tags/$tag" --arg sha "$SOURCE_COMMIT" \

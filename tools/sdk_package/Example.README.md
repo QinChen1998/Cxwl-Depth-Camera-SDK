@@ -15,15 +15,20 @@ New-Item -ItemType Directory -Path $out | Out-Null
 |---|---|---|
 | `CxwlDepthSelfTest.exe` | `[-v] [-Report <file.json>]` | 一行通过摘要。加 `-v` 打印每项检查，加 `-Report` 写入环境、DLL／ABI、导出和各项结果。无需相机。 [C 源码](c/SelfTest/SelfTest.c) |
 | `CxwlDepthPointCloud.exe` | `[-Out <已有目录>]` | `cloud.ply` 保存有效 XYZ 点（米），`depth.pgm` 保存径向深度（大端 16 位毫米，0 表示缺测）。省略 `-Out` 使用当前目录。需要已登记相机。 [C 源码](c/PointCloud/PointCloud.c) |
+| `CxwlDepthDeviceManagement.exe` | `profile ID` 或 `profile-sn SN` | 查看已登记设备或按整机号选中的相机能力。末尾加 `0`、`90` 或 `clear` 设置或清除本机 ToF 方向。 |
+| `CxwlDepthImu.exe` | `--id ID`、`--sn SN` 或 `RUNTIME REGISTRY DEVICE_ID` | 指定设备，输出同一代次的 RGB、ToF 帧数，六轴数据、采样率和缺口数。需要支持 IMU 的服务。 [C 源码](c/Imu/Imu.c) |
+| `CxwlDepthCppImu.exe` | 同上 | 用 C++17 包装类获取原始 IMU 批次，复制时间有效的样本。 [C++ 源码](cpp/Imu/Imu.cpp) |
 | `CxwlDepthQuickStart.exe` | `[board｜high] [--reconnect]` | 2304×1296 RGB8、48×32 米制径向深度和采集代次。默认普通模式。指定 `--reconnect` 后再做一次重连并等待两条流。 [C 源码](c/QuickStart/QuickStart.c) |
 | `CxwlDepthQuality.exe` | 无 | 能力、深度帧和同帧 SNR／有效位统计。 [C 源码](c/DepthQuality/DepthQuality.c) |
 | `CxwlDepthDeviceManagement.exe` | `list`、`scan`、`connect-usb`、`connect-saved ID`、`select ID`、`remove ID`、`repair ID`、`maintain ID`、`recover ID` | 默认列出登记设备。`connect-usb` 核验并登记 USB 相机。`connect-saved ID` 采集指定设备，两路就绪后打印 ID 并断开。`select ID` 设置后续默认设备。 [C 源码](c/DeviceManagement/DeviceManagement.c) |
 | `CxwlDepthCppQuickStart.exe` | 无 | DLL 版本、拥有数据的深度副本尺寸和同帧板端点数。 [C++ 源码](cpp/QuickStart/CppQuickStart.cpp) |
 | `CxwlDepthThreadedCapture.exe` | 无 | 工作线程拥有 SDK 会话，消费线程读取并输出已复制的深度帧。 [C++ 源码](cpp/ThreadedCapture/ThreadedCapture.cpp) |
 | `CxwlDepthViewer.exe` | 无 | 深度、视频和点云窗口，状态栏可复制诊断。 [Viewer 操作与构建](QtViewer/README.md) |
-| `CxwlDepthRgbdOverlay.exe` | 无参数实时预览，`--save overlay.png` 保存，`--project 0,0,1` 离线验算 | 将有效 ToF 点叠加到原生 RGB。 [投影源码](cpp/RgbdOverlay/Registration.cpp) · [参数与使用说明](../Doc/api/Chinese/sdk_registration.html) |
+| `CxwlDepthRgbdOverlay.exe` | 无参数实时预览，`--save overlay.png` 保存，`--project 0,0,1` 离线验算 | 参考外参适用 90°。0° 需用 `--calibration file.json` 指定实测外参。 [投影源码](cpp/RgbdOverlay/Registration.cpp) · [参数与使用说明](../Doc/api/Chinese/sdk_registration.html) |
 
 ## 在两台相机中选择目标
+
+QuickStart、Quality、PointCloud、CppQuickStart 和 RgbdOverlay 未指定整机号时可使用环境变量 `CXWL_DEPTH_SAMPLE_STORE` 指向独立档案文件的绝对路径。此时仅连接档案中已选择的设备。IMU 的 C 和 C++ 示例都使用 256 批队列，SDK 默认值保持 64 批。
 
 以下是可选的双机选机示例。首次登记时，在包根目录运行下面的命令，按提示输入目标相机的 16 位 USB 序号。核对扫描结果后再执行连接。按同样步骤登记另一台。
 
