@@ -1,6 +1,8 @@
 # 构建与分发
 
-统一维护一套核心库和 ABI v3，按 Windows x64、Linux x86-64、Linux ARM64 分别构建，同平台的基础版和 IMU 适配版共享核心文件。基础版默认采集 RGB 与 ToF，IMU 适配版另带主动开启 IMU 的 C 和 C++ 示例。仅构建材料包含离线程序。成品从空目录按清单拷贝。设备登记、测试程序、测试文案、现场记录、主机信息和内部构建报告不得进入客户目录。文档使用 Doxygen 1.9.7、PowerShell 7 和安装 ReportLab 的 Python。
+统一维护一套核心库和 ABI v3，按 Windows x64、Linux x86-64、Linux ARM64 分别构建，同平台的基础版和 IMU 适配版共享核心文件。基础版默认采集 RGB 与 ToF，IMU 适配版另带 C、C++ 和 Python 六轴示例及 ROS 2 六轴配置。仅构建材料包含离线程序。成品从空目录按清单拷贝。设备登记、测试程序、测试文案、现场记录、主机信息和内部构建报告不得进入客户目录。文档使用 Doxygen 1.9.7、PowerShell 7 和安装 ReportLab 的 Python。
+
+两版的 `Example` 均包含 Python 封装源码、离线 wheel、ROS 2 节点和 C# 工程。自有封装与示例遵循 `Example/LICENSE`，原生运行库的使用条件见包根目录 `LICENSE`。NumPy、OpenCV、Open3D、ROS 2 和 .NET 由使用方按需安装。组装脚本核对工程清单、版本与 wheel 源码，汇总时校验三平台的公共头文件、接入源码、wheel 与手册。构建目录、虚拟环境和录制数据均不入包。
 
 `private_build/windows-device-service` 留在本地开发环境。板端签名包构建使用 `make_board_package.py`，生成于 `x64/factory`。原始固定输入通过已有签名验证。更换板端服务后应在授权签发工位完成签名。私钥保存在项目外的签发库，设备登记档案与实测场景数据独立于源码。工位人员可在本地私有目录打开 `工位操作说明.md`。
 
@@ -84,13 +86,13 @@ done
 
 ## 汇总三平台客户目录
 
-SDK 3.2.0 的主线交付矩阵如下。版本号来自 [产品配置](../sdk/product.json)，压缩包另附同名 `.sha256`。构建脚本中的 Linux `x64` 对应客户文件名中的 `x86-64`。
+SDK 3.3.0 的主线交付矩阵如下。版本号来自 [产品配置](../sdk/product.json)，压缩包另附同名 `.sha256`。构建脚本中的 Linux `x64` 对应客户文件名中的 `x86-64`。
 
 | 主机 | 基础版 | IMU 适配版 |
 |---|---|---|
-| Windows x64 | `CXWL-Depth-SDK-3.2.0-Base-Windows-x64.zip` | `CXWL-Depth-SDK-3.2.0-IMU-Windows-x64.zip` |
-| Linux x86-64 | `CXWL-Depth-SDK-3.2.0-Base-Linux-x86-64.tar.gz` | `CXWL-Depth-SDK-3.2.0-IMU-Linux-x86-64.tar.gz` |
-| Linux ARM64 | `CXWL-Depth-SDK-3.2.0-Base-Linux-ARM64.tar.gz` | `CXWL-Depth-SDK-3.2.0-IMU-Linux-ARM64.tar.gz` |
+| Windows x64 | `CXWL-Depth-SDK-3.3.0-Base-Windows-x64.zip` | `CXWL-Depth-SDK-3.3.0-IMU-Windows-x64.zip` |
+| Linux x86-64 | `CXWL-Depth-SDK-3.3.0-Base-Linux-x86-64.tar.gz` | `CXWL-Depth-SDK-3.3.0-IMU-Linux-x86-64.tar.gz` |
+| Linux ARM64 | `CXWL-Depth-SDK-3.3.0-Base-Linux-ARM64.tar.gz` | `CXWL-Depth-SDK-3.3.0-IMU-Linux-ARM64.tar.gz` |
 
 对单个客户按主机及所需数据流选择一个压缩包和对应校验文件。`00-SDK选型指南.md` 用于在本地汇总目录内选包。历史归档、开发暂存目录和本机验证目录均独立保存。GitHub 整版发布另按[发布规则](../CONTRIBUTING.md#github-releases)审批。
 

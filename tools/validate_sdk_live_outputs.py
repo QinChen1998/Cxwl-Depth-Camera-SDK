@@ -237,7 +237,9 @@ def capture(sdk, runtime, registry, output, preset, seconds):
             generations.add((f.epoch, f.generation, f.device))
             if f.stream in last:
                 seq, stamp = last[f.stream]
-                require(f.sequence > seq and f.stamp > stamp, "Non-monotonic sequence or timestamp within one stream")
+                require(f.sequence > seq and f.stamp > stamp,
+                        f"Non-monotonic sequence or timestamp in {name}, stream {f.stream}, epoch {f.epoch}: "
+                        f"({seq}, {stamp}) -> ({f.sequence}, {f.stamp})")
             last[f.stream] = (f.sequence, f.stamp)
             if f.stream == 1:
                 require(f.coordinate == 0 and f.clock == 1 and not f.metadata and not ex.mask.data and not ex.snr.data,
@@ -333,7 +335,8 @@ def capture(sdk, runtime, registry, output, preset, seconds):
                 if now - streaming >= seconds and result["quality_frames"] >= 30 and result["rgb_frames"] >= 30:
                     break
             elif streaming is not None:
-                raise RuntimeError("Capture left STREAMING during the observation")
+                raise RuntimeError(f"Capture left STREAMING in {name}, state={status.state}, error={status.error}, "
+                                   f"video={status.video}, depth={status.depth}, elapsed={now-streaming:.3f}s")
         else:
             if streaming is None:
                 raise RuntimeError("Timed out waiting for both streams to start")
@@ -418,7 +421,9 @@ def verify_transitions(sdk, runtime, registry, output, modes):
         while time.monotonic() < deadline:
             sdk.dispatch(session)
             check(sdk.GetSessionStatus(session, c.byref(status)), name)
-            require(status.state != 5, f"{name}: capture error {status.error}")
+            require(status.state != 5,
+                    f"{name}: capture error {status.error}, requested mode {mode}, stage {status.stage}, "
+                    f"epoch {status.epoch}, video={status.video}, depth={status.depth}, busy={status.busy}")
             frame = streams.get(1)
             if (status.state == 2 and not status.busy and frame and frame == streams.get(2)
                     and frame[:2] == (mode, status.epoch) and frame[1] not in epochs and frame[2] not in generations):
@@ -428,7 +433,7 @@ def verify_transitions(sdk, runtime, registry, output, modes):
                 steps.append({"operation": name, "mode": mode, "epoch": frame[1], **profile})
                 print(name, "both streams, epoch", frame[1], flush=True)
                 return
-        raise RuntimeError(f"{name}: no fresh pair of video and depth generations")
+        raise RuntimeError(f"{name}: no fresh pair of video and depth generations for mode {mode}")
 
     sdk.connect(options, session)
     try:

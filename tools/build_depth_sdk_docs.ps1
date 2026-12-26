@@ -5,7 +5,7 @@ $project = Split-Path $PSScriptRoot -Parent
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $project 'x64/validation/depth-sdk-doxygen' }
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 $product = Get-Content -LiteralPath (Join-Path $project 'sdk/product.json') -Raw | ConvertFrom-Json
-$edition = 'Windows USB 直连 · 1.0.0-preview.3-usb-direct'
+$edition = 'USB 直连'
 & (Join-Path $PSScriptRoot 'generate_sdk_version.ps1') -Check
 if (!$Doxygen) {
     $local = Join-Path $project 'x64/tools/doxygen-1.9.7/doxygen.exe'
@@ -43,7 +43,7 @@ try {
     $functions = [regex]::Matches($header, 'CXWL_DEPTH_API\s+\w+\s+CXWL_DEPTH_CALL\s+(CxwlDepth_\w+)\s*\(') |
         ForEach-Object { $_.Groups[1].Value }
     [xml]$xml = Get-Content -LiteralPath (Join-Path $output 'xml/_depth_sdk_8h.xml') -Raw
-    $documented = @($xml.SelectNodes('//memberdef[@kind="function"]/name') | ForEach-Object { $_.InnerText })
+    $documented = @($xml.SelectNodes('//memberdef[@kind="function" and not(@static="yes")]/name') | ForEach-Object { $_.InnerText })
     if (Compare-Object ($functions | Sort-Object) ($documented | Sort-Object)) {
         throw 'Doxygen and the C API must contain the same function set.'
     }

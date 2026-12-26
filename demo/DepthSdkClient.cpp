@@ -504,7 +504,7 @@ void DepthSdkClient::dispatch()
         const auto metadata = std::exchange(m_depthMetadata, {});
         const auto video = std::exchange(m_video, {});
         if (!depth.isEmpty()) {
-            emit depthFrameReady(depth, metadata);
+            emit depthFrameReady(depth, metadata, points);
             emit pointCloudFrameReady(points, metadata);
         }
         if (!video.isNull()) emit cameraFrameReady(video);

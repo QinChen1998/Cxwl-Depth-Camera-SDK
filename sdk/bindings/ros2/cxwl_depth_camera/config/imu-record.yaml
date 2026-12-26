@@ -1,0 +1,25 @@
+/camera/depth/image:
+  depth: 32
+  durability: volatile
+  history: keep_last
+  reliability: best_effort
+/camera/imu/data_raw:
+  depth: 16384
+  durability: volatile
+  history: keep_last
+  reliability: best_effort
+/camera/imu/timing:
+  depth: 1024
+  durability: volatile
+  history: keep_last
+  reliability: best_effort
+/camera/tof/points:
+  depth: 32
+  durability: volatile
+  history: keep_last
+  reliability: best_effort
+/camera/tof/radial_m:
+  depth: 32
+  durability: volatile
+  history: keep_last
+  reliability: best_effort

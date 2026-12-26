@@ -14,7 +14,7 @@
 #include <cmath>
 #include <memory>
 
-// Native radial depth display with independent view orientation.
+// Display native R or the Z plane extracted from the matching XYZ grid.
 class RvDepthView : public QWidget {
  Q_DECLARE_TR_FUNCTIONS(RvDepthView)
 public:
@@ -35,7 +35,7 @@ public:
  bool nativeMirrorEnabled()const{return nativeMirror;}
  QSizeF presentationSize()const{return image.isNull()?QSizeF(CXWL_DEPTH_WIDTH,CXWL_DEPTH_HEIGHT):QSizeF(image.size());}
  QRect displayedSourceRect()const{return image.rect();}
- bool setDepth(const QByteArray& bytes,const QJsonObject& metadata);
+ bool setDepth(const QByteArray& bytes,const QJsonObject& metadata, bool axial = false);
  // Retain only display pixels; expired metric values must not remain queryable.
  void holdFrame();
  bool frameHeld()const{return held;}
@@ -101,6 +101,7 @@ private:
  ImageHoverTip hoverTip;
  void refreshHover();
  bool held=false;
+ bool showZ=false;
  bool nativeMirror=false;
  struct Colorizer;
  std::unique_ptr<Colorizer> colorizer;

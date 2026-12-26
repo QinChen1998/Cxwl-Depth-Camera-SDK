@@ -8,7 +8,7 @@ C 和 C++ 链接同一份 CxwlDepthSdk.lib、加载同一个 DLL，无需分别�
 | CxwlDepthImu、CxwlDepthCppImu | `--id ID` 或 `--sn SN` | IMU 适配版先选机再启用运动流，等待有效时间，读取样本并停采 |
 | CxwlDepthRgbdOverlay | `--save overlay.png`，可加 `--sn SN`、`--calibration file.json` | 仅在安装角度与外参匹配时叠加同帧原生 XYZ |
 | CxwlDepthQuickStart | 可选模式 `board` 或 `high`，可选参数 `--reconnect` | 日志、诊断、等待两条流、主动重连、BUSY 关闭 |
-| CxwlDepthQuality | 无 | 检查尺寸和跨度，逐行复制同帧深度、SNR 和有效位，统计可用点并显示首个可用点。无可用点时提示近距离复测 |
+| CxwlDepthQuality | 可加 `--depth-type radial` 或 `--depth-type z` | 逐行复制同帧深度、SNR 和有效位，统计可用点并显示首个可用点。默认 R，可选择光轴深度 Z |
 | CxwlDepthPointCloud | `[-Out dir]` | 保存板端 XYZ 点云和同帧径向深度图，需要相机 |
 | CxwlDepthDeviceManagement | list / scan / connect-usb / connect-saved ID / select ID / remove ID / repair ID / maintain ID / recover ID | 列出登记设备，核验 USB 并登记，按 ID 采集指定相机，或执行维护与恢复。两路就绪后打印设备 ID 并释放会话。 |
 | CxwlDepthCppQuickStart | 无 | C++ Session、错误处理、回调中复制、回调外读取副本 |

@@ -33,3 +33,27 @@ if ($current -cne $text) {
     if ($Check) { throw 'Regenerate sdk/DepthSdkVersion.h from sdk/product.json.' }
     [IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($false))
 }
+
+# Keep the installable clients and the wheel shown in the manual on the SDK release.
+# Do not rewrite their minimum compiler, Python, ROS or ABI requirements.
+function Sync-SdkClientVersion([string]$RelativePath, [string]$Pattern) {
+    $file = Join-Path $project $RelativePath
+    $original = [IO.File]::ReadAllText($file)
+    $fields = [regex]::Matches($original, $Pattern)
+    if ($fields.Count -ne 1) { throw "Expected one package version in $RelativePath." }
+    $field = $fields[0].Groups['version']
+    if ($field.Value -ceq $product.sdk_version) { return }
+    if ($Check) { throw "Regenerate $RelativePath from sdk/product.json." }
+    $updated = $original.Remove($field.Index, $field.Length).Insert($field.Index, $product.sdk_version)
+    [IO.File]::WriteAllText($file, $updated, [Text.UTF8Encoding]::new($false))
+}
+
+$number = '(?<version>\d+\.\d+\.\d+)'
+Sync-SdkClientVersion 'sdk/bindings/python/pyproject.toml' ('(?m)^version = "' + $number + '"')
+Sync-SdkClientVersion 'sdk/bindings/ros2/cxwl_depth_camera/package.xml' ('<version>' + $number + '</version>')
+foreach ($client in @('Cxwl.Depth', 'Capture')) {
+    Sync-SdkClientVersion "sdk/bindings/csharp/$client/$client.csproj" ('<Version>' + $number + '</Version>')
+}
+Sync-SdkClientVersion 'docs/sdk/integrations.md' ('cxwl_depth-' + $number + '-py3-none-any\.whl')
+Sync-SdkClientVersion 'tools/sdk_package/integration/conan/conanfile.py' ('(?m)^    version = "' + $number + '"')
+Sync-SdkClientVersion 'tools/sdk_package/integration/vcpkg/ports/cxwl-depth-sdk/vcpkg.json' ('"version": "' + $number + '"')

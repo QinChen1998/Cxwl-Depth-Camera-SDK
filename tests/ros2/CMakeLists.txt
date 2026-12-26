@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.16)
+project(cxwl_ros_messages_check LANGUAGES CXX)
+find_package(ament_cmake REQUIRED)
+find_package(sensor_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
+
+enable_testing()
+add_executable(ros_messages_check messages.cpp)
+target_compile_features(ros_messages_check PRIVATE cxx_std_17)
+target_include_directories(ros_messages_check PRIVATE
+    ../../sdk ../../sdk/bindings/ros2/cxwl_depth_camera/src)
+ament_target_dependencies(ros_messages_check sensor_msgs std_msgs)
+if(MSVC)
+  target_compile_options(ros_messages_check PRIVATE /utf-8 /bigobj)
+endif()
+add_test(NAME ros_messages COMMAND ros_messages_check)

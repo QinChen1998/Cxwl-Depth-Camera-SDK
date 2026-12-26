@@ -3,6 +3,7 @@
 | 位置 | 用途 |
 |---|---|
 | `sdk/`、`sdk/examples/` | ABI v3、C++17 封装与客户示例 |
+| `sdk/bindings/` | Python、ROS 2 和 C# 工程。Python 与 C# 按 ABI v3 调用原生库，ROS 2 直接链接 CMake 目标 |
 | `sdk/windows/` | 共享 USB 直连协议、会话和媒体通道，另含 Windows 的 RNDIS 和主机签名实现 |
 | `sdk/linux/` | Linux USB/RNDIS 接口识别、出接口绑定及用户主机授权存储 |
 | `demo/`、`sensors/` | Viewer、点云录制、采集控制与显示 |
@@ -10,6 +11,7 @@
 | `tools/rv_capture/`、`tools/rv_photon/` | 采集协议、原生网格与传感器数据类型 |
 | `private_build/windows-device-service/` | 本地 RV1103 服务、固定板端运行输入、工厂配置与验收工具 |
 | `tools/sdk_package/` | 客户 SDK 暂存、部署与示例构建模板 |
+| `tools/sdk_extensions.py` | 按版别组装接入工程、生成离线 wheel 并核对内容 |
 | `tools/linux/` | Linux CMake/pkg-config 接入、两架构运行库暂存、验证、交付及 USB 网络配置 |
 
 六个公开档位 1–6 对应板端 24、25、30、31、32、33。相机通过 HELLO 报告支持档位，START 返回采集代次与 F6 标定回执。读取帧时使用实际图像尺寸和行跨度。
@@ -17,6 +19,10 @@
 ## 产品配置与扩展
 
 各产品维护同一份 ABI、选机和会话代码。客户端按操作系统与架构构建，按已核验的设备能力选择流。装配变更只影响单台方向与配套标定，增加 IMU 不改变深度档位和 ToF 坐标。示例不按型号、料号或序列号前缀分支。
+
+基础版和 IMU 适配版使用同一套封装源码。`tools/sdk_extensions.py` 中的 `COMMON` 声明公共文件，`EXTRAS` 只列各版增量。新版本先定义硬件能力和专用示例，再在 `tools/customer_sdk.py` 及汇总脚本中登记版别、文件和验收条件。封装、配置与示例从清单写入 `Example`，不从已交付的文件夹反向复制。`sdk/product.json` 记录产品版本，更新后运行 `tools/generate_sdk_version.ps1` 并重建手册。
+
+深度回调保持径向距离 R。`CxwlDepth_CopyDepthImage` 与 `cxwl::depth_image` 只在读取时选择 R 或同帧板端 XYZ 中的 Z。Viewer 保留同帧副本，预览切换不改变录制输入。托管语言在回调内复制所需平面，队列按采集代次清空。ROS 2 节点在原生坐标下发布，`depth/image` 固定为 Z，`tof/radial_m` 固定为 R。没有同帧 XYZ 时跳过相应输出。
 
 | 位置 | 维护内容 |
 |---|---|

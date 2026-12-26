@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>cxwl_depth_camera</name>
+  <version>3.3.0</version>
+  <description>RGB, ToF, board XYZ and optional IMU streams for CXWL depth cameras.</description>
+  <maintainer email="49385249+QinChen1998@users.noreply.github.com">CXWL Depth Camera SDK</maintainer>
+  <license>MIT</license>
+  <url type="repository">https://github.com/QinChen1998/Cxwl-Depth-Camera-SDK</url>
+  <url type="bugtracker">https://github.com/QinChen1998/Cxwl-Depth-Camera-SDK/issues</url>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>rcl_interfaces</depend>
+  <depend>std_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

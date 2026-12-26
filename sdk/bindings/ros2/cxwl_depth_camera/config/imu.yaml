@@ -1,0 +1,11 @@
+/**:
+  ros__parameters:
+    mode: 1
+    depth_output: z
+    publish_points: true
+    publish_color: true
+    enable_imu: true
+    color_max_fps: 5
+    tof_frame: tof_optical_frame
+    color_frame: color_optical_frame
+    imu_frame: imu_link

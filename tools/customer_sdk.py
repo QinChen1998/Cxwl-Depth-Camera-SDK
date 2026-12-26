@@ -12,6 +12,8 @@ import re
 import shutil
 import tempfile
 
+import sdk_extensions
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PLATFORMS = {'windows-x64': 'Windows x64', 'linux-x64': 'Linux x86-64', 'linux-arm64': 'Linux ARM64'}
@@ -26,6 +28,7 @@ BANNED = re.compile(
     r'[\\/]Users[\\/](?!qt[\\/])[^\\/\s]+[\\/]|[\\/]mnt[\\/][a-z][\\/]Work|[\\/]root[\\/]\.cache|'
     r'-----BEGIN [A-Z ]*PRIVATE KEY-----', re.I)
 TEXT = {'.md', '.html', '.json', '.cpp', '.c', '.h', '.hpp', '.cmake', '.in', '.ps1', '.py',
+        '.toml', '.cs', '.csproj', '.yaml', '.rviz', '.typed',
         '.sh', '.cmd', '.ts', '.pc', '.rc', '.qrc', '.xml', '.ini', '.txt', '.spdx', ''}
 
 
@@ -229,7 +232,7 @@ sudo sh Script/cxwl-usb-network configure "$CXWL_DEPTH_USB_SERIAL"
         flow = f"""入口在收到 RGB 和深度帧后提示两路就绪并退出。运行 `{prefix}QuickStart{suffix} board` 可查看当前选中相机的视频和深度尺寸。"""
     return f"""# CXWL 深度相机 SDK · {EDITIONS[edition]}
 
-{product['sdk_version']} · ABI v{product['abi_version']} · {PLATFORMS[platform]} · C / C++17
+{product['sdk_version']} · ABI v{product['abi_version']} · {PLATFORMS[platform]} · C / C++17 / Python / ROS 2 / C#
 
 {intro}
 
@@ -272,6 +275,8 @@ sudo sh Script/cxwl-usb-network configure "$CXWL_DEPTH_USB_SERIAL"
 
 SDK 支持 48×32、8×8 和 16×16，每种分普通和高精度两档。回调返回前复制需要的数据。切档和重连后按新的采集代次读取。退出前等待停采回执并释放会话。
 
+深度回调给出径向距离 R，单位为米。需要光轴方向的深度 Z 时，用 `CxwlDepth_CopyDepthImage` 从同帧板端 XYZ 读取。运行 `{prefix}Quality{suffix} --depth-type z` 查看 Z，省略参数仍显示 R。{'Viewer 可在深度图上方切换径向距离和光轴深度。' if win else ''}
+
 ## 5. 开发与部署
 
 {examples}
@@ -283,6 +288,24 @@ SDK 支持 48×32、8×8 和 16×16，每种分普通和高精度两档。回调
 ```
 
 默认构建控制台示例。需要重新编译配准示例时，为 CMake 增加 `-DCXWL_BUILD_RGBD_OVERLAY=ON` 和对应架构的 Qt 6.11.1 安装路径 `-DCMAKE_PREFIX_PATH=...`。产品许可见 [LICENSE](LICENSE)，示例许可见 [Example/LICENSE](Example/LICENSE)，第三方声明见 [Licenses](Licenses/)。
+
+## 6. 其他接入方式
+
+在包根目录执行下列命令。将 `ID` 换成登记列表中的设备 ID。各工程可单独使用，按需安装相应依赖。详细用法见[开发手册](Doc/index.html)的「Python、ROS 2 和 C#」。
+
+| 工程 | 用途 |
+|---|---|
+| [Python 源码](Example/python/bindings/) 与 [采集示例](Example/python/capture.py) | 读取 NumPy 数组、质量图和点云。另附 [OpenCV 显示](Example/python/opencv_view.py) 和 [Open3D 点云](Example/python/open3d_cloud.py) |
+| [ROS 2 节点](Example/ros2/cxwl_depth_camera/) | 通过 `depth_output` 选择 `z`、`radial` 或 `both`，附启动文件、参数和 RViz 配置 |
+| [C# 工程](Example/csharp/Capture/) | 使用 .NET 8 读取独立的彩色帧、深度帧和点云 |
+
+```{language}
+{'python' if win else 'python3'} -m pip install ./Example/python/{sdk_extensions.wheel_name(product['sdk_version'])}
+{'python' if win else 'python3'} Example/python/capture.py --id ID --depth-type z
+dotnet run --project Example/csharp/Capture -- SDK/{'bin' if win else 'lib'} --id ID --depth-type z
+```
+
+{'三流采集可运行 [Python IMU 示例](Example/python/imu.py)，C# 命令末尾可加 `--imu`，ROS 2 启动时可用 [IMU 参数文件](Example/ros2/cxwl_depth_camera/config/imu.yaml)。' if imu else '以上示例默认采集 RGB 和 ToF。'}
 """
 
 
@@ -314,6 +337,7 @@ def build_files(stage, root, platform, edition, manual):
     for name in expected:
         copy(stage/'Example/bin'/name, root/'Example/bin'/name)
     example_sources(stage/'Example', root/'Example', win, imu)
+    sdk_extensions.install(root, edition, product['sdk_version'])
     for name in ('index.html', 'API_REFERENCE.md', 'API_REFERENCE.pdf'):
         copy(manual/name, root/'Doc'/name)
     for name in ('SDK/include/DepthSdk.h', 'SDK/include/DepthSdk.hpp', 'Doc/API_REFERENCE.md'):
@@ -351,6 +375,8 @@ def audit(root):
     else:
         ensure((root/'StartCapture.sh').stat().st_mode & 0o111, 'Entry needs execute permission')
     ensure((root/meta['entry']).is_file(), 'Missing entry')
+    if tuple(map(int, meta['sdk_version'].split('.'))) >= (3, 3, 0):
+        sdk_extensions.audit_extensions(root, meta['edition'], meta['sdk_version'])
     hdr = public_names(root)
     doc = (root/'Doc/API_REFERENCE.md').read_text(encoding='utf8')
     functions = re.findall(r'^## (CxwlDepth_\w+)(?: \((?:buffer|Alloc)\))?$', doc, re.M)

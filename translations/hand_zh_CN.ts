@@ -4,6 +4,26 @@
 <context>
     <name>DepthMapWidget</name>
     <message>
+        <source>Radial distance R</source>
+        <translation>径向距离 R</translation>
+    </message>
+    <message>
+        <source>Optical depth Z</source>
+        <translation>光轴深度 Z</translation>
+    </message>
+    <message>
+        <source>Depth quantity</source>
+        <translation>深度类型</translation>
+    </message>
+    <message>
+        <source>Choose the value to display and save. Point cloud recording is unchanged.</source>
+        <translation>选择显示和保存的深度类型。点云录制保持原样。</translation>
+    </message>
+    <message>
+        <source>No XYZ for this frame</source>
+        <translation>当前帧缺少 XYZ 点云</translation>
+    </message>
+    <message>
         <source>Fixed color range</source>
         <translation>固定色标</translation>
     </message>
@@ -247,6 +267,10 @@
 </context>
 <context>
     <name>RvDepthView</name>
+    <message>
+        <source>(%1, %2) ToF Z: %3 m</source>
+        <translation>(%1, %2) 光轴深度 Z：%3 米</translation>
+    </message>
     <message>
         <source>(%1, %2) dToF radial: %3 m</source>
         <translation>（%1，%2）径向距离 %3 米</translation>

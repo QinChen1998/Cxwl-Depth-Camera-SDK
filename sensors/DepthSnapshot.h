@@ -26,11 +26,12 @@ struct DepthSnapshot {
         QJsonObject info=metadata;
         info["saved_utc"]=QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
         info["snapshot_utc"]=capturedUtc.toString(Qt::ISODateWithMs);
-        info["depth_file"]="depth_"+stamp+".f32";
+        const QString prefix = info["depth_unit"] == "sensor_z_m_float32" ? "depth_z_" : "depth_";
+        info["depth_file"]=prefix+stamp+".f32";
         info["depth_encoding"]="row-major float32 little-endian, metres";
         info["width"]=depthImage.width();info["height"]=depthImage.height();
         info["camera_saved"]=false;
-        if(!write("depth_"+stamp+".f32",metresFloat32LE)||!png("depth_"+stamp+".png",depthImage)
+        if(!write(prefix+stamp+".f32",metresFloat32LE)||!png(prefix+stamp+".png",depthImage)
            ||!write("metadata_"+stamp+".json",QJsonDocument(info).toJson()))return fail(QStringLiteral("Failed to write capture files"));
         // Publish the complete set together. Repeated clicks never overwrite a capture.
         QString destination=QDir(parent).filePath("capture_"+stamp);

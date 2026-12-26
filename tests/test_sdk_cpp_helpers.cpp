@@ -45,6 +45,21 @@ int main(int argc, char **argv) {
     assert(copiedDepth==1);
     try { (void)cxwl::frame_point_cloud(frame); return 1; }
     catch (const cxwl::Error &error) { assert(error.code == CXWL_DEPTH_UNAVAILABLE); }
+    frame.size = sizeof(frame);
+    frame.coordinate = CXWL_DEPTH_COORDINATE_SENSOR_RADIAL;
+    auto metres = cxwl::depth_image(frame);
+    assert(metres.size() == 1536 && metres.front() == 0 && metres.back() == 1);
+    try { (void)cxwl::depth_image(frame, cxwl::DepthType::Z); return 1; }
+    catch (const cxwl::Error &error) { assert(error.code == CXWL_DEPTH_UNAVAILABLE); }
+    float rows[] = {1,2,0,3,4}, out[] = {5,5,5,5,5};
+    frame.image = {rows, sizeof(rows), 2, 2, 12, CXWL_DEPTH_PIXEL_F32_LE};
+    assert(CxwlDepth_CopyDepthImage(&frame, 7, out, sizeof(out), 12) == CXWL_DEPTH_INVALID_ARGUMENT);
+    assert(CxwlDepth_CopyDepthImage(&frame, 0, out, sizeof(out), 7) == CXWL_DEPTH_INVALID_ARGUMENT);
+    assert(CxwlDepth_CopyDepthImage(&frame, 0, out, sizeof(out)-1, 12) == CXWL_DEPTH_BUFFER_TOO_SMALL);
+    assert(CxwlDepth_CopyDepthImage(&frame, 1, out, sizeof(out), 12) == CXWL_DEPTH_UNAVAILABLE);
+    assert(out[0]==5 && out[4]==5);
+    assert(CxwlDepth_CopyDepthImage(&frame, 0, out, sizeof(out), 12) == CXWL_DEPTH_OK);
+    assert(out[0]==1 && out[1]==2 && out[2]==5 && out[3]==3 && out[4]==4);
     unsigned char rgb[] = {20,40,60};
     frame.stream = CXWL_DEPTH_STREAM_VIDEO;
     frame.image = {rgb, sizeof(rgb), 1, 1, 3, CXWL_DEPTH_PIXEL_RGB8};

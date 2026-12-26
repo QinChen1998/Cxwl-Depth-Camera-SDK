@@ -1,7 +1,7 @@
 {
-  "sdk_version": "3.2.0",
-  "display_version": "v3.2.0",
+  "sdk_version": "3.3.0",
+  "display_version": "v3.3.0",
   "abi_version": 3,
-  "release_date": "2026-12-24",
+  "release_date": "2026-12-26",
   "product": "RGBD 深度相机"
 }

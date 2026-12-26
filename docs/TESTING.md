@@ -36,6 +36,49 @@ LD_LIBRARY_PATH="$stage/SDK/lib:$stage/SDK/lib/cxwl" QT_PLUGIN_PATH="$stage/SDK/
 | 配准 | 使用各自实测的内外参、静止靶标、多个距离与视场位置，记录重投影误差。错误角度或未知装配下不得写出配准图。 |
 | 预留平台 | RV1126、RV1103B 或第二个 ToF 在实现前必须明确拒绝，不得冒充已有单源。 |
 
+## 深度取值与多语言接入
+
+保留原回调和 ABI v3。用旧头文件、导入库及已发布的程序加载当前运行库，核对实际加载路径和版本、选机、RGB、径向距离、同帧点云与停采。旧程序只认默认档案时，核对档案是否指向接入的相机。不得为了运行示例改写用户的默认设备。
+
+`tests/test_sdk_cpp_helpers.cpp` 检查缺测、行跨度、缓冲区容量、非法类型及无点云返回值。Viewer 离线用例检查同帧切换、保存和清空。按 [接入文档](sdk/integrations.md) 准备可选环境。下列离线检查在仓库根目录执行，不访问设备。
+
+```sh
+python3 -B tests/test_sdk_extensions.py
+python3 -B tests/test_sdk_python.py
+dotnet build sdk/bindings/csharp/Capture/Capture.csproj -c Release --artifacts-path "$work/managed"
+dotnet build tests/managed/ManagedChecks.csproj -c Release --artifacts-path "$work/managed"
+dotnet "$work/managed/bin/ManagedChecks/release/ManagedChecks.dll"
+```
+
+Windows 使用 `python` 及包内 `SDK/bin`，Linux 使用 `python3` 及 `SDK/lib`。在独立环境安装本包 wheel 和 NumPy。`registry` 使用隔离的登记档案，`id` 使用其中已选设备的公开 ID，`runtime` 指向对应架构的运行目录。实机按双流和三流分别执行，双流省略 `--imu`。切换六档时检查采集代次、质量图、R 与有序 XYZ 的长度、Z 与第三分量、样本时间、丢弃数和停采。数值一致性不能代替已知距离的平面标定。
+
+```sh
+python3 -B tools/validate_python_camera.py --runtime "$runtime" --registry "$registry" \
+  --output "$work/python-imu" --imu
+dotnet "$work/managed/bin/ManagedChecks/release/ManagedChecks.dll" "$runtime" "$registry" "$id" --imu
+```
+
+成品还要按用户手册中的默认命令验证登记路径。在已登记目标相机的测试用户环境中运行，先对照 C、Python、C# 的设备列表，再用同一 ID 采集。Python 验证命令省略 `--registry` 及其参数，C# 验证命令将 `"$registry"` 换成 `-`，ROS 2 验证命令同时省略 `--runtime` 和 `--registry` 及其参数。保留现有用户的默认登记。
+
+加载 ROS 2 环境后，可单独运行消息转换检查。输入带行填充的深度、XYZ、有效位和六轴数据，检查输出布局、缺测、未标定相机信息及时间戳。
+
+```sh
+cmake -S tests/ros2 -B "$work/ros-checks" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$work/ros-checks" --config Release
+ctest --test-dir "$work/ros-checks" -C Release --output-on-failure
+```
+
+实机加载节点工程环境，使用独立的 `ROS_DOMAIN_ID`。`node` 指向安装目录下的 `lib/cxwl_depth_camera/camera_node`，Windows 可执行文件带 `.exe` 后缀。订阅检查需要 `rclpy`、NumPy 和 `rosbag2_py`。分别指定 `z`、`radial` 与 `both`，复查话题名、缺测值、时钟、点云与深度同帧关系。`--bag` 对消息序列化后录制并读回比较。再按手册实际启动 launch、应用 YAML、录制并回放。
+
+```sh
+python3 -B tools/validate_ros2_camera.py --node "$node" --runtime "$runtime" --registry "$registry" \
+  --id "$id" --output "$work/ros-imu" --mode 1 --depth-output both --imu --bag
+```
+
+`--imu-depth` 控制订阅端六轴样本队列长度，默认 512。高频 IMU 要分别统计已收到的时序消息中记录的原始样本数和发布数、批首序号是否连续，以及订阅端实际收到的 `imu/data_raw` 消息数。订阅端未收到某批时序消息时，不能从两者差值推断底层丢样数。短时队列积压与持续处理能力应分别评估。
+
+在同一环境下分别按默认参数、`--color-max-fps 0` 和 `--no-color` 订阅，记录彩色话题频率、主机队列缺口与已知缺失数。加 `--imu --require-continuous-imu` 可检查观察窗口内批次标志、批首序号和消息总数。此项要求接收端的处理能力与发布速率匹配，未通过时保留 `summary.json` 和节点日志。
+
 ## CX101 客户设备联调（开发预览）
 
 - 为 Windows x64、Linux x86-64 和 ARM64 分别核对 59 个导出、ABI v3、本地档案兼容与离线禁用检查。旧版已发布包的导出数量按各自版本验证。

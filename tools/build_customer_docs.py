@@ -78,14 +78,16 @@ def render(path):
     body = re.sub(r'<h([1-6])[^>]*>(.*?)</h\1>', heading, body)
     nav = ''.join(f'<a href="#{slug}">{name}</a>' for slug, name in
                   [('选择连接方式','连接'),('接口索引','接口索引'),('结构体成员','结构体'),('枚举值','枚举'),
-                   ('设备能力与-tof-安装角度','安装方向'),('六轴-imu-采集','六轴 IMU'),('采集与配准','配准'),('部署与排障','部署与排障')])
+                   ('径向距离-r-与光轴深度-z','R 与 Z'),('设备能力与-tof-安装角度','安装方向'),('六轴-imu-采集','六轴 IMU'),
+                   ('python-采集','Python'),('ros-2-节点','ROS 2'),('c-采集','C#'),
+                   ('采集与配准','配准'),('部署与排障','部署与排障')])
     missing = {unquote(anchor) for anchor in re.findall('href="#([^"]+)"', nav+body)} - taken
     if missing:
         raise ValueError(f"Unknown link targets {sorted(missing)[:10]}")
     return ('<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>CXWL 深度相机 SDK · C/C++ 接口参考</title><style>'+CSS+'</style>'
-            '<header>CXWL &nbsp; / &nbsp; 深度相机 SDK &nbsp; / &nbsp; C 与 C++</header><nav>'+nav+'</nav>'
+            '<title>CXWL 深度相机 SDK · 开发手册</title><style>'+CSS+'</style>'
+            '<header>CXWL &nbsp; / &nbsp; 深度相机 SDK &nbsp; / &nbsp; 开发手册</header><nav>'+nav+'</nav>'
             '<main>'+body+'</main></html>')
 
 
@@ -102,13 +104,16 @@ def main():
     block = block.replace('实测标定', '逐机标定').replace('两份示例都', 'IMU 适配版的两份示例都')
     block = block.replace('](#用内参和外参将-tof-深度配准到彩色图)', '](#采集与配准)')
     block = block.replace('详细调用见 C 和 C++ 的', '详细调用见 IMU 适配版中 C 和 C++ 的')
+    for heading in ('### 径向距离 R 与光轴深度 Z', '## Python、ROS 2 和 C#', '#### 选机与输出',
+                    '#### 订阅、录制与回放', '### C# 采集'):
+        block = block.replace(f'\n{heading}\n', f'\n<!-- pagebreak -->\n\n{heading}\n')
     public = (ROOT/'sdk/DepthSdk.h').read_text(encoding='utf-8')
     symbols = sorted(re.findall(r'CXWL_DEPTH_CALL\s+(CxwlDepth_\w+)\s*\(', public))
     functions = sorted(re.findall(r'^## (CxwlDepth_\w+)(?: \((?:buffer|Alloc)\))?$', block, re.M))
     if not symbols or functions != symbols:
         raise ValueError('Unexpected public header or reference')
     platform = "Windows x64、Linux x86-64 和 Linux ARM64"
-    doc = ('# CXWL 深度相机 SDK · C/C++ 开发手册\n\n'
+    doc = ('# CXWL 深度相机 SDK · 开发手册\n\n'
            f'SDK {version["sdk_version"]} · ABI v{version["abi_version"]} · {platform} · {len(symbols)} 个公开函数\n\n'
            + block.rstrip() + '\n\n' + GUIDE)
     out = args.output.resolve()

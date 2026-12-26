@@ -1,6 +1,6 @@
 # CXWL Depth Camera SDK API 参考
 
-SDK v3.2.0 (3.2.0) / ABI v3 · Windows x64 C/C++ · Windows USB 直连 · 1.0.0-preview.3-usb-direct。59 个公开函数。
+SDK v3.3.0 (3.3.0) / ABI v3 · Windows x64 · USB 直连。59 个公开函数。
 
 相关的数值、配置和函数指针见 [枚举值](#枚举值)、[宏定义](#宏定义)和[回调类型](#回调类型)。
 
@@ -1635,6 +1635,13 @@ SDK 的语义版本、ABI 版本和编译时间。
 | `CXWL_DEPTH_LOG_WARNING` | `2` | 警告级阈值，允许错误和警告级别。 |
 | `CXWL_DEPTH_LOG_INFO` | `3` | 信息级阈值，允许错误、警告和信息级别。 |
 
+### 复制深度图时选择的物理量。单位均为米，不改变原帧或相机档位。
+
+| 常量 | 取值 | 说明 |
+|---|---|---|
+| `CXWL_DEPTH_RADIAL` | `0` | 沿像素射线的原生距离 R。 |
+| `CXWL_DEPTH_Z` | `1` | 同帧 XYZ 中沿 ToF 光轴向前的 Z 分量。 |
+
 ### 板端双绿校正操作。只允许从相机实采计算或恢复本机出厂值。
 
 | 常量 | 取值 | 说明 |
@@ -1719,15 +1726,15 @@ SDK 的语义版本、ABI 版本和编译时间。
 | `CXWL_DEPTH_CALL` | `__cdecl` | 指定 SDK 函数和回调的调用约定。定义回调函数时，将此宏放在函数名之前，例如 void CXWL_DEPTH_CALL on_event(...)。 |
 | `CXWL_DEPTH_WIDTH` | `48u` | 48×32 基线档的列数。实际深度和点云宽度取当前帧的 image.width。 |
 | `CXWL_DEPTH_HEIGHT` | `32u` | 48×32 基线档的行数。实际深度和点云高度取当前帧的 image.height。 |
-| `CXWL_DEPTH_VERSION` | `"3.2.0"` | SDK 语义版本字符串。 |
+| `CXWL_DEPTH_VERSION` | `"3.3.0"` | SDK 语义版本字符串。 |
 | `CXWL_DEPTH_VERSION_MAJOR` | `3` | SDK 主版本号。 |
-| `CXWL_DEPTH_VERSION_MINOR` | `2` | SDK 次版本号。 |
+| `CXWL_DEPTH_VERSION_MINOR` | `3` | SDK 次版本号。 |
 | `CXWL_DEPTH_VERSION_PATCH` | `0` | SDK 修订版本号。 |
 | `CXWL_DEPTH_ABI_VERSION` | `3u` | 当前 C 接口的 ABI 版本。首次创建句柄前与 CxwlDepth_AbiVersion() 比较。 |
-| `CXWL_DEPTH_FILE_VERSION` | `3,2,0,0` |  |
-| `CXWL_DEPTH_FILE_VERSION_STRING` | `"3.2.0.0"` |  |
+| `CXWL_DEPTH_FILE_VERSION` | `3,3,0,0` |  |
+| `CXWL_DEPTH_FILE_VERSION_STRING` | `"3.3.0.0"` |  |
 | `CXWL_DEPTH_PRODUCT_NAME` | `"RGBD 深度相机"` |  |
-| `CXWL_DEPTH_RELEASE_DATE` | `"2026-12-24"` |  |
+| `CXWL_DEPTH_RELEASE_DATE` | `"2026-12-26"` |  |
 | `CXWL_DEPTH_COPYRIGHT` | `"Copyright (C) 2026 RGBD Depth Camera SDK authors"` |  |
 
 ## 回调类型
@@ -1892,7 +1899,7 @@ int main(int argc, char **argv)
 typedef struct Sample {
     float *metres;
     unsigned char *snr, *valid;
-    uint32_t width, height;
+    uint32_t width, height, depth_type;
     uint64_t sequence;
     int received, malformed;
 } Sample;
@@ -1909,8 +1916,11 @@ static void CXWL_DEPTH_CALL receive(void *user, const CxwlDepthFrameEx *packet)
         || depth->width != sample->width || depth->height != sample->height) {
         sample->malformed = 1; return;
     }
+    if (CxwlDepth_CopyDepthImage(&packet->frame, sample->depth_type, sample->metres,
+                                 (uint64_t)depth->width * depth->height * 4, depth->width * 4) != CXWL_DEPTH_OK) {
+        sample->malformed = 1; return;
+    }
     for (uint32_t row = 0; row < depth->height; ++row) {
-        memcpy(sample->metres + row * depth->width, (const char *)depth->data + row * depth->row_stride_bytes, depth->width * 4);
         memcpy(sample->snr + row * depth->width, (const char *)packet->snr.data + row * packet->snr.row_stride_bytes, depth->width);
         memcpy(sample->valid + row * depth->width, (const char *)packet->valid_mask.data + row * packet->valid_mask.row_stride_bytes, depth->width);
     }
@@ -1919,13 +1929,22 @@ static void CXWL_DEPTH_CALL receive(void *user, const CxwlDepthFrameEx *packet)
 int main(int argc, char **argv)
 {
     const char *sn = NULL;
-    if (argc == 3 && !strcmp(argv[1], "--sn") && *argv[2]) sn = argv[2];
-    else if (argc != 1) { fputs("CxwlDepthQuality [--sn SN]\n", stderr); return 2; }
+    uint32_t type = CXWL_DEPTH_RADIAL;
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--sn") && i+1 < argc && *argv[i+1] && !sn) sn = argv[++i];
+        else if (!strcmp(argv[i], "--depth-type") && i+1 < argc) {
+            const char *name = argv[++i];
+            if (!strcmp(name, "z")) type = CXWL_DEPTH_Z;
+            else if (!strcmp(name, "radial")) type = CXWL_DEPTH_RADIAL;
+            else { fputs("Expected radial or z\n", stderr); return 2; }
+        } else { fputs("CxwlDepthQuality [--sn SN] [--depth-type radial|z]\n", stderr); return 2; }
+    }
     sample_console();
     CxwlDepthDeviceManager *manager = NULL;
     CxwlDepthSession *session = NULL;
     CxwlDepthCapabilities caps = {0}; caps.size = sizeof(caps);
     Sample sample = {0};
+    sample.depth_type = type;
     int success = 0;
     if (!sample_logging()) return 1;
     CxwlDepthResult r = CxwlDepth_GetCapabilities(&caps);
@@ -1955,6 +1974,7 @@ int main(int argc, char **argv)
         }
         printf("帧 / Frame %llu: %zu/%zu 可用点 / usable points\n",
             (unsigned long long)sample.sequence, usable, count);
+        printf("Depth type: %s\n", type == CXWL_DEPTH_Z ? "z" : "radial");
         if (usable)
             printf("(%zu, %zu) %.4f m, SNR %u, valid %u\n", first % sample.width, first / sample.width,
                 sample.metres[first], (unsigned)sample.snr[first], (unsigned)sample.valid[first]);
@@ -2083,6 +2103,39 @@ C++17 对应 `cxwl::Session(manager.get(), identifier, scan_id)`、`device_capab
 
 SDK 通过帧回调分别提供深度和视频数据，帧类型由 stream 字段标识。以帧中的 `image.width`、`image.height` 和 `image.row_stride_bytes` 读取像素。GetCapabilities 返回本 SDK 支持的六档模式。GetCapabilities 的 synchronized_rgb_depth 为 0。停止、换设备、换档和恢复会使此前的帧失效。收到清除事件或 `session_epoch` 变化时丢弃旧缓存。`capture_generation_utf8` 是不透明 UTF-8 标识，复制后按字节判等。同一代次内按 `stream` 分开比较 `sequence`，视频和深度各自编号。
 
+### 径向距离 R 与光轴深度 Z
+
+同一个测距点可以读出两个值。R 是从 ToF 光心到该点的直线距离，Z 是该点在 ToF 光轴方向的分量，单位均为米。靠近光轴时两者接近，越靠画面边缘，同一测距点的 R 与 Z 相差越大。例如板端 XYZ 为 (0.30, 0, 0.40) 米时，R 为 0.50 米，Z 为 0.40 米。
+
+| 需要的数据 | 选择 | 取值 |
+|---|---|---|
+| 沿当前像素射线测距 | `CXWL_DEPTH_RADIAL` | 原深度图的 R，等于同帧点的三维长度 |
+| 计算相对 ToF 光心的前向深度 | `CXWL_DEPTH_Z` | 同帧板端 XYZ 的第三分量 |
+
+SDK 3.3.0 在头文件中提供 `CxwlDepth_CopyDepthImage`。在深度回调内传入原始帧指针，两种取值可以分别复制到不同缓冲区。扩展回调传入 `&packet->frame`。下例使用当前最大网格的容量，实际行数和列数仍取自帧头。
+
+```c
+static void CXWL_DEPTH_CALL receive(void *user, const CxwlDepthFrame *frame)
+{
+    float r[CXWL_DEPTH_WIDTH * CXWL_DEPTH_HEIGHT];
+    float z[CXWL_DEPTH_WIDTH * CXWL_DEPTH_HEIGHT];
+    if (frame->stream != CXWL_DEPTH_STREAM_DEPTH) return;
+    uint32_t stride = frame->image.width * sizeof(float);
+    if (CxwlDepth_CopyDepthImage(frame, CXWL_DEPTH_RADIAL, r, sizeof(r), stride)
+        != CXWL_DEPTH_OK) return;
+    if (CxwlDepth_CopyDepthImage(frame, CXWL_DEPTH_Z, z, sizeof(z), stride)
+        != CXWL_DEPTH_OK) return;
+    /* r[y * frame->image.width + x] 与 z[y * frame->image.width + x] 对应同一像素。 */
+    (void)user;
+}
+```
+
+C++17 在回调内调用 `cxwl::depth_image(*frame)` 取得 R，调用 `cxwl::depth_image(*frame, cxwl::DepthType::Z)` 取得 Z。两次调用分别返回按行紧凑排列的 `std::vector<float>`。C++ 异常需在回调内处理。C 的 `dst_bytes` 为整个缓冲区的字节容量，`row_stride_bytes` 至少为宽度乘 4。输出区域与源图像不可重叠。
+
+R 和 Z 均保留原行列，缺测为 0。没有同帧点云时，读取 Z 返回 `CXWL_DEPTH_UNAVAILABLE`，R 仍可单独读取。对同一帧切换取值无需停采。既有 `CxwlDepthFrame.image`、`coordinate`、原始元数据、PLY 点云与六个采集档位保持原义。Z 的坐标系为 ToF，投影到彩色图还需要相应的标定参数。
+
+在 `Example/bin` 中运行 `CxwlDepthQuality --depth-type z` 读取 Z。省略参数或指定 `--depth-type radial` 读取 R。Windows Viewer 的深度图可在「径向距离 R」和「光轴深度 Z」之间切换。图像、悬停读数和保存的深度文件使用当前选择。R 文件沿用 `depth_` 前缀，Z 文件使用 `depth_z_` 前缀，元数据中 `depth_unit` 为 `sensor_z_m_float32`。点云录制仍保存板端 XYZ。
+
 ### 如何判断测距点可用
 
 `STREAMING` 和 `depth_available` 表示已收到对应的数据帧。即使整帧距离都是 0，深度帧也可能正常到达。板端的 `valid_mask` 为 1 时，距离仍可能是缺测值 0，对应的 XYZ 为 (0, 0, 0)。
@@ -2204,6 +2257,225 @@ SDK 3.2.0 在 ABI v3 上增加四个 IMU 入口。原有 RGB、深度、SNR、�
 
 两份示例都使用 48×32 普通模式。C 版本展示 `CxwlDepth_ConfigureStreams` 和回调，C++ 版本使用 `cxwl::Session` 的 `device_capabilities()`、`configure_streams()`、`subscribe_imu()` 和 `motion_status()`。传入三个位置参数时，前两项依次为运行库目录和设备档案文件的绝对路径，第三项为已登记的设备 ID。
 
+## Python、ROS 2 和 C#
+
+基础版和 IMU 适配版均提供下列工程。选择与主机架构对应的 SDK，先在包根目录按 `README.md` 连接相机，再用 `CxwlDepthDeviceManagement list` 查看已登记设备。以下命令中的 `ID` 取自该相机的 `id` 字段。每台相机同时只运行一个采集程序。
+
+| 接入方式 | 目录 | 运行条件 |
+|---|---|---|
+| Python | `Example/python` | 64 位 Python 3.9 及以上、NumPy 1.21 及以上 |
+| ROS 2 | `Example/ros2/cxwl_depth_camera` | C++17、ROS 2、colcon、CMake 和对应平台的 SDK |
+| C# | `Example/csharp` | .NET 8 SDK 和对应架构的运行时 |
+
+Windows 的运行目录为 `SDK/bin`，Linux 为 `SDK/lib`。保留目录内的动态库和插件，Linux 还需保留符号链接。原 C/C++ 应用可单独使用，无需安装上述依赖。以下示例默认关闭 IMU，启用前确认当前档位支持六轴数据。
+
+### Python 采集
+
+将工作目录切换到解压目录。在 Windows PowerShell 使用 `python`，在 Linux 使用 `python3`。建议在独立的 Python 环境中安装。已安装 NumPy 时，安装命令加 `--no-index` 即可离线安装随包的 wheel。
+
+```bash
+python -m pip install ./Example/python/cxwl_depth-3.3.0-py3-none-any.whl
+python Example/python/capture.py --id ID --depth-type z --ply cloud.ply
+```
+
+封装源码在 `Example/python/bindings`。需要从源码安装时执行 `python -m pip install ./Example/python/bindings`。wheel 提供 Python 接口，运行时仍需本包的原生库。随附示例从包内查找运行目录，自有程序可指定 `runtime`，也可将 `CXWL_DEPTH_RUNTIME` 设为该目录的绝对路径。
+
+```python
+import os
+from cxwl_depth import Camera, DepthFrame, list_devices
+
+runtime = "SDK/bin" if os.name == "nt" else "SDK/lib"
+print(list_devices(runtime=runtime))
+with Camera(runtime=runtime, device_id="ID", mode=1, color=False) as camera:
+    frame = camera.read(timeout_ms=30000)
+    if not isinstance(frame, DepthFrame):
+        raise TimeoutError("No depth frame")
+
+r = frame.depth()
+z = frame.depth(depth_type="z")
+print(r.shape, z.shape, frame.valid.sum())
+frame.save_ply("cloud.ply")
+```
+
+`read` 每次返回一幅彩色帧、一幅深度帧或一批 IMU 样本。超时返回 `None`，参数为 0 时只处理已就绪的数据。使用上下文管理器，在同一线程打开、读取、切档和关闭。已返回的数组在关闭后仍可使用。
+
+| 对象或方法 | 数据与用法 |
+|---|---|
+| `ColorFrame.rgb` | 高度、宽度、3 通道的 RGB8 数组。OpenCV 显示前转为 BGR |
+| `DepthFrame.depth()` | 二维 float32，默认 `radial`。指定 `z` 读取同帧 XYZ 的第三分量。缺测为 0 |
+| `DepthFrame.xyz_m` | 高度、宽度、3 通道的米制 XYZ。`points()` 取出有效点，`save_ply` 保存米制点云 |
+| `snr`、`valid_mask`、`valid` | 首峰 SNR、原始有效位、结合距离判断的布尔数组。没有质量图时前两项为 `None` |
+| `Camera.set_mode(3)` | 等待停采回执后改用 8×8 普通档。可选 1 至 6 |
+| `Camera.capabilities` | 选机后读取档位掩码和安装方向。`supports(1, imu=True)` 判断普通 48×32 档能否开启 IMU |
+
+可按需关闭 `color`、`points` 或 `quality` 以减少复制。关闭 `points` 或没有同帧点云时，`xyz_m` 为 `None`，读取 Z 或保存点云会抛出 `SdkError`。事件队列默认最多 16 项，达到 `queue_size` 后移除最早的一项，`dropped_events` 记录移除次数。耗时处理宜移到其他线程。
+
+使用整机证书接入时，用 `product_sn="SN"` 替换 `device_id="ID"`，命令行用 `--sn SN` 替换 `--id ID`。封装在本轮扫描后按整机序列号选机。需另选已登记的设备档案时指定 `registry` 或 `--registry`。
+
+#### 彩色图、点云与六轴数据
+
+按需要安装 OpenCV 或 Open3D。可从各自的 Python 软件包或适配当前架构的安装源取得。无图形界面时使用 `--save`。没有 Open3D 时，仍可用 `capture.py --ply` 导出点云。
+
+```bash
+python Example/python/opencv_view.py --id ID --save color.png
+python Example/python/open3d_cloud.py --id ID --save cloud.ply
+python Example/python/imu.py --id ID
+```
+
+最后一条命令使用 IMU 适配版。自有程序在 `Camera` 中指定 `imu=True`。`ImuBatch.samples` 为结构化数组，可读取 `gyro_rad_s`、`specific_force_m_s2`、`sequence` 和 `flags`。仅在 `flags & TIME_VALID` 非零时使用 `timestamp_ns`。若 `discontinuity` 非零、代次变化或队列有丢弃，重新建立连续积分状态。
+
+### ROS 2 节点
+
+Windows x64 使用 ROS 2 Jazzy 和 VS 2022 x64 开发环境。Ubuntu 22.04 x86-64 和 ARM64 使用 ROS 2 Humble。准备 `rclcpp`、`sensor_msgs`、`std_msgs`、`rcl_interfaces`、`launch_ros` 与 `ament_cmake`。下列命令在包根目录执行，使用独立的构建目录。
+
+#### Windows x64
+
+先在已配置 ROS 2 和编译器的 PowerShell 窗口中加载 ROS 2 环境，再执行下列命令。建议使用较短的解压路径。
+
+```powershell
+$pkg = (Get-Location).Path
+$env:Path = "$pkg\SDK\bin;$env:Path"
+$src = "$pkg\Example\ros2\cxwl_depth_camera"
+New-Item -ItemType Directory -Force ..\cxwl_ws | Out-Null
+Set-Location ..\cxwl_ws
+colcon build --merge-install --base-paths "$src" --cmake-args "-DCxwlDepthSdk_DIR=$pkg/SDK/cmake"
+. .\install\local_setup.ps1
+ros2 launch cxwl_depth_camera camera.launch.py device_id:=ID depth_output:=both
+```
+
+#### Linux x86-64 和 ARM64
+
+```bash
+source /opt/ros/humble/setup.bash
+pkg="$PWD"
+mkdir -p ../cxwl_ws
+cd ../cxwl_ws
+colcon build --merge-install --base-paths "$pkg/Example/ros2/cxwl_depth_camera" \
+  --cmake-args "-DCxwlDepthSdk_DIR=$pkg/SDK/lib/cmake/CxwlDepthSdk"
+source install/local_setup.bash
+ros2 launch cxwl_depth_camera camera.launch.py device_id:=ID depth_output:=both
+```
+
+#### 选机与输出
+
+默认从 `config/camera.yaml` 读取参数，启动命令中的同名值优先。参数在启动时读取。按 Ctrl+C 停采，等节点退出后再启动其他程序。
+
+| 参数 | 说明 |
+|---|---|
+| `device_id`、`product_sn` | 任选其一，分别填写已登记设备 ID 或整机序列号 |
+| `runtime`、`registry` | 默认使用共享库所在目录及当前用户的设备档案。需要另选档案时，同时填写 SDK 运行目录和档案文件的绝对路径 |
+| `mode` | 1、2 为 48×32，3、4 为 8×8，5、6 为 16×16。每组前者普通，后者高精度 |
+| `depth_output` | `z` 只发布光轴深度图，`radial` 只发布径向距离图，`both` 同时发布。默认 `z` |
+| `publish_color`、`publish_points` | 在参数文件中分别设置彩色图、点云，默认均开启 |
+| `color_max_fps` | 彩色图、彩色相机信息和时间话题的发布帧率上限，单位为帧/秒。默认不限速，开启 IMU 时默认 5。设为 `0` 取消上限。相机采集档位不变 |
+| `enable_imu` | 默认关闭。IMU 适配版可用 `enable_imu:=true` 或指定 `params_file:=配置文件绝对路径` 选用 `config/imu.yaml` |
+| `namespace`、`duration_s` | 默认命名空间为 `camera`。默认持续采集。设为 1 至 86400 的整数时，双流就绪后按指定秒数采集 |
+
+节点使用相对话题名。下表省略默认的 `/camera/` 前缀。每台相机使用独立的节点进程和命名空间。多台相机使用不同坐标系名称，在参数文件中分别填写 `tof_frame`、`color_frame`、`imu_frame`。
+
+| 话题 | 消息 | 内容 |
+|---|---|---|
+| `depth/image` | `Image` | `32FC1`，米制 Z，无效点为 NaN |
+| `tof/radial_m` | `Image` | `32FC1`，米制 R，缺测为 0 |
+| `tof/points` | `PointCloud2` | 有序 XYZ，保留网格，无效点三个坐标均为 NaN |
+| `tof/snr`、`tof/valid_mask` | `Image` | `mono8`，分别为首峰 SNR 和原始有效位 |
+| `color/image_raw` | `Image` | `rgb8`，使用彩色相机坐标系 |
+| `depth/camera_info`、`color/camera_info` | `CameraInfo` | 与相应图像共用时间戳及坐标系。未提供匹配光学模型时 K 的首项为 0 |
+| `imu/data_raw` | `Imu` | 芯片轴向的角速度和比力。只发送时间有效的样本，姿态协方差首项为 -1 |
+
+同一 ToF 帧的图像、质量图与点云使用相同的消息头。没有同帧 XYZ 时跳过 Z 和点云。点云直接取自板端。节点不填入估算内参，不发布未标定的相机与 IMU 外参。查看点云时将 RViz 的固定坐标系设为 `tof_optical_frame`。
+
+图像消息头用主机接收时刻的 ROS 时间。IMU 以首批 FIFO 读完时刻及主机接收时间建立偏移，保留有效样本的板端时间间隔。重连、代次变化或缺口后重新建立偏移。该时间关系不表示硬件同步。
+
+`tof/timing` 和 `color/timing` 使用 `UInt64MultiArray`，按顺序给出 ROS 时间、会话代次、帧号、源时间、时钟域和档位。`imu/timing` 给出 ROS 接收时间、会话代次、IMU 代次、首样本号、FIFO 读完时间、批内样本数、发布数、缺口标记和已知缺失数。时间单位为纳秒。
+
+#### 订阅、录制与回放
+
+话题使用传感器数据 QoS，订阅端选择 Best Effort 和 Volatile。IMU 按批接收并逐样本发布，订阅高频数据时可从 Keep Last、深度 512 开始，再按处理耗时调整。应用应同时检查时间、代次和丢样情况。原始批次与时间有效位可通过 SDK 的 IMU 接口读取。
+
+在另一个已加载相同 ROS 2 和工程环境的终端中执行下列命令。录制示例需在 `depth_output:=both` 下运行。按 Ctrl+C 结束录制，再停止相机节点，最后执行回放命令。使用 RViz 时加载 `rviz/camera.rviz`。
+
+```bash
+ros2 topic list
+ros2 topic hz /camera/depth/image
+ros2 bag record -o depth_run /camera/depth/image /camera/tof/radial_m /camera/tof/points
+ros2 bag info depth_run
+ros2 bag play depth_run
+```
+
+#### 同机订阅与录制
+
+在 Ubuntu 22.04、ROS 2 Humble 和 Fast DDS 环境中，同机订阅大幅面彩色图或高频 IMU 数据时，可选用随包的共享内存配置。基础版和 IMU 适配版均提供该配置。跨主机通信时请保留原网络配置。
+
+在两个终端分别进入包根目录，加载工程环境并执行下列命令。共享内存段设为 32 MiB，多进程运行时应预留足够的 `/dev/shm` 空间。设置只对当前终端及其子进程生效。
+
+```bash
+cfg="$PWD/Example/ros2/cxwl_depth_camera/config"
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export ROS_LOCALHOST_ONLY=1
+export FASTRTPS_DEFAULT_PROFILES_FILE="$cfg/fastdds-local.xml"
+```
+
+订阅彩色图时，在一个终端启动相机节点，在另一个终端用 `ros2 topic hz /camera/color/image_raw` 查看接收频率。开启 IMU 后，彩色图默认每秒最多发布 5 帧。如需逐帧发布，在启动命令末尾加 `color_max_fps:=0`，并检查 `imu/timing` 的缺口标记。若出现主机队列缺口，可降低彩色图发布频率或在参数文件中关闭 `publish_color`。
+
+IMU 适配版另提供录制参数。录制 IMU 时，先在录制端执行下列命令。示例使用默认命名空间 `/camera`，修改命名空间时同步修改 `imu-record.yaml` 中的话题名。
+
+```bash
+ros2 bag record --qos-profile-overrides-path "$cfg/imu-record.yaml" -o imu_run \
+  /camera/depth/image /camera/tof/radial_m /camera/tof/points \
+  /camera/imu/data_raw /camera/imu/timing
+```
+
+再在相机端启动节点。将 `ID` 替换为设备列表中的 ID。
+
+```bash
+ros2 launch cxwl_depth_camera camera.launch.py device_id:=ID \
+  params_file:="$cfg/imu.yaml" depth_output:=both
+```
+
+停止相机节点后，按 Ctrl+C 结束录制。在录制端查看消息数并回放。
+
+```bash
+ros2 bag info imu_run
+ros2 bag play imu_run
+```
+
+`imu/timing` 每批发布一条，`imu/data_raw` 每个时间有效的样本发布一条。按下列步骤核对录制结果。
+
+1. 在同一采集代次内，检查相邻批次的首样本号是否连续，查看缺口标记和已知缺失数。
+2. 数组下标从 0 开始。将各批 `data[6]` 的发布数相加，与 `imu/data_raw` 的录制条数比较。`data[5]` 是原始样本数，包含时间尚未有效的样本。
+3. 批次消息本身有缺失时，不宜用两者的差值推算板端丢样数。队列可缓冲短时积压，仍需核对接收端的持续处理能力。
+
+### C# 采集
+
+`Example/csharp/Cxwl.Depth` 为封装工程，`Example/csharp/Capture` 为命令行示例。Windows 在包根目录执行下列命令，Linux 将 `SDK/bin` 改为 `SDK/lib`。使用 IMU 时在命令末尾加 `--imu`。
+
+```bash
+dotnet run --project Example/csharp/Capture -- SDK/bin --list
+dotnet run --project Example/csharp/Capture -- SDK/bin --id ID --depth-type z
+```
+
+应用引用 `Cxwl.Depth.csproj`。在同一线程创建、读取和释放相机。独立采集线程可将收到的数组交给界面线程显示，释放时仍要等待原线程退出。以下代码在取得深度帧后读取 R 和 Z。
+
+```csharp
+using Cxwl.Depth;
+
+var runtime = OperatingSystem.IsWindows() ? "SDK/bin" : "SDK/lib";
+using var camera = new Camera(runtime, "ID", mode: 1, color: false);
+if (camera.Read(30000) is DepthFrame frame)
+{
+    float[] r = frame.Depth();
+    float[] z = frame.Depth(DepthType.Z);
+    Console.WriteLine($"{frame.Info.Width} x {frame.Info.Height}");
+}
+```
+
+二维深度图按行紧凑排列，像素下标为 `y * frame.Info.Width + x`。`XyzM` 中同一点从该下标乘 3 处开始，依次是 X、Y、Z。`IsValid` 结合有效位和距离判断。缺少点云时 `XyzM` 为空，读取 Z 抛出 `SdkException`。
+
+`Read` 超时返回 `null`，会话报错时抛出 `InvalidOperationException`。事件队列默认最多 16 项，`DroppedEvents` 表示已丢弃的事件数。用 `camera.Device.Supports(3)` 检查档位，再调用 `camera.SetMode(3)` 切到 8×8 普通档。切档等待停采回执，超时后应释放相机再重新打开。
+
+按整机序列号打开时，将第二个参数改为整机序列号并指定 `bySerial: true`。启用 `imu: true` 后，`Read` 还会返回 `ImuBatch`。遍历 `Samples` 读取 `AngularVelocity` 和 `SpecificForce`，仅在 `TimeValid` 为真时使用 `TimestampNs`。
+
 ## 用内参和外参将 ToF 深度配准到彩色图
 
 独立 C++ 示例 `CxwlDepthRgbdOverlay` 把每个有效 ToF 测距点投到 SDK 原始 RGB8 图像，在对应像素画一个绿点。随包参考参数适用于同一光学及装配规格的 SC3336 与 TMF8829、普通 48×32 深度和 2304×1296 彩色输出。装配角度、镜头或图像裁切发生变化时，应复核配准精度。
@@ -2281,7 +2553,7 @@ RGB 和 ToF 分别采集。示例在同一设备和采集代次中，选择主�
 | 项目 | 内容 |
 |---|---|
 | 产品 | RGBD 深度相机 |
-| SDK | 3.2.0（ABI v3） |
+| SDK | 3.3.0（ABI v3） |
 | 相机服务 | RV1103 固定地址完整镜像预装 `1.0.0-preview.3-usb-direct`。 |
 
 
@@ -2305,8 +2577,8 @@ RGB 和 ToF 分别采集。示例在同一设备和采集代次中，选择主�
 
 | 主机与接口 | 相机与验证范围 |
 |---|---|
-| Windows x64，SDK 3.2.0，ABI v3 | RV1103 通过 CX2 USB 直连。SDK 提供六个采集档位，Viewer 提供两个 48×32 档位。 |
-| Linux x86-64 与 Linux ARM64，SDK 3.2.0，ABI v3 | 使用相同的 CX2 协议和六档 C/C++ 接口。查阅对应架构的离线与单机实测回执。 |
+| Windows x64，SDK 3.3.0，ABI v3 | RV1103 通过 CX2 USB 直连。SDK 提供六个采集档位，Viewer 提供两个 48×32 档位。 |
+| Linux x86-64 与 Linux ARM64，SDK 3.3.0，ABI v3 | 使用相同的 CX2 协议和六档 C/C++ 接口。查阅对应架构的离线与单机实测回执。 |
 
 实机验收使用一台相机，比较导出 PLY 与相机传回的同帧 XYZ，并检查有效深度、视频和会话释放。表中的标称测距指标来自传感器数据手册。
 
@@ -2788,7 +3060,7 @@ C 和 C++ 链接同一份 CxwlDepthSdk.lib、加载同一个 DLL，无需分别�
 | CxwlDepthImu、CxwlDepthCppImu | `--id ID` 或 `--sn SN` | IMU 适配版先选机再启用运动流，等待有效时间，读取样本并停采 |
 | CxwlDepthRgbdOverlay | `--save overlay.png`，可加 `--sn SN`、`--calibration file.json` | 仅在安装角度与外参匹配时叠加同帧原生 XYZ |
 | CxwlDepthQuickStart | 可选模式 `board` 或 `high`，可选参数 `--reconnect` | 日志、诊断、等待两条流、主动重连、BUSY 关闭 |
-| CxwlDepthQuality | 无 | 检查尺寸和跨度，逐行复制同帧深度、SNR 和有效位，统计可用点并显示首个可用点。无可用点时提示近距离复测 |
+| CxwlDepthQuality | 可加 `--depth-type radial` 或 `--depth-type z` | 逐行复制同帧深度、SNR 和有效位，统计可用点并显示首个可用点。默认 R，可选择光轴深度 Z |
 | CxwlDepthPointCloud | `[-Out dir]` | 保存板端 XYZ 点云和同帧径向深度图，需要相机 |
 | CxwlDepthDeviceManagement | list / scan / connect-usb / connect-saved ID / select ID / remove ID / repair ID / maintain ID / recover ID | 列出登记设备，核验 USB 并登记，按 ID 采集指定相机，或执行维护与恢复。两路就绪后打印设备 ID 并释放会话。 |
 | CxwlDepthCppQuickStart | 无 | C++ Session、错误处理、回调中复制、回调外读取副本 |

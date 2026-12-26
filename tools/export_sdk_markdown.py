@@ -38,7 +38,8 @@ def parameter_table(member):
 def generate(xml, output, root, platform="Windows x64", edition=None):
     product = json.loads((root / 'sdk/product.json').read_text(encoding='utf-8'))
     tree = ET.parse(xml)
-    members = tree.findall('.//memberdef[@kind="function"]')
+    # Header-only conveniences are documented with the frame data, outside the DLL/SO index.
+    members = [m for m in tree.findall('.//memberdef[@kind="function"]') if m.get("static") != "yes"]
     names = [text(member.find('name')) for member in members]
     alloc_names = {name for name in names if name.endswith('Alloc') and name[:-5] in names}
     buffer_names = {name[:-5] for name in alloc_names}
@@ -62,7 +63,7 @@ def generate(xml, output, root, platform="Windows x64", edition=None):
         raise ValueError('Missing sdk_connection_modes section in docs/sdk/lifecycle.md')
     connection_guide = body.strip()
     lines = ['# CXWL Depth Camera SDK API 参考', '',
-             f"SDK {product['display_version']} ({product['sdk_version']}) / ABI v{product['abi_version']} · {platform} C/C++ · {edition or product['release_date']}。{len(members)} 个公开函数。", '',
+             f"SDK {product['display_version']} ({product['sdk_version']}) / ABI v{product['abi_version']} · {platform} · {edition or product['release_date']}。{len(members)} 个公开函数。", '',
              '相关的数值、配置和函数指针见 [枚举值](#枚举值)、[宏定义](#宏定义)和[回调类型](#回调类型)。', '',
              connection_guide, '',
              '## 结构体索引', '', '| 结构体 | 用途 |', '|---|---|']
@@ -140,7 +141,7 @@ def generate(xml, output, root, platform="Windows x64", edition=None):
 
     for heading, file in [('最小采集示例', 'sdk/DepthSdkExample.c'), ('复制深度与测量质量', 'sdk/examples/DepthQuality.c')]:
         lines += ['', '## ' + heading, '', '包含目录为 `SDK/include` 和 `Example/common`，链接 CMake 目标 `CXWL::DepthSdk`。`sample_poll()` 每轮在所有者线程调用 `CxwlDepth_WaitForEvent`。', '', '```c', (root / file).read_text(encoding='utf-8').rstrip(), '```']
-    for page in ['terminology', 'device_profiles', 'data', 'motion', 'registration', 'specifications', 'json', 'errors', 'examples', 'build', 'usb', 'rgb_lsc']:
+    for page in ['terminology', 'device_profiles', 'data', 'motion', 'integrations', 'registration', 'specifications', 'json', 'errors', 'examples', 'build', 'usb', 'rgb_lsc']:
         content = (root / f'docs/sdk/{page}.md').read_text(encoding='utf-8')
         # The combined manual nests each tutorial's sections under its page title.
         content = re.sub(r'^(#{2,5}) ', r'#\1 ', content, flags=re.M)
@@ -160,7 +161,7 @@ def generate(xml, output, root, platform="Windows x64", edition=None):
         content = content.replace('@verbinclude samples.json',
             chr(96)*3 + 'json\n' + (root / 'docs/sdk/schemas/samples.json').read_text(encoding='utf-8').rstrip() + '\n' + chr(96)*3)
         lines += ['', content.rstrip()]
-    output.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    output.write_bytes(('\n'.join(lines) + '\n').encode('utf-8'))
 
 
 if __name__ == '__main__':
