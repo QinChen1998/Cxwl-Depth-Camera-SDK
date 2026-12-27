@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'sdk/bindings/python'))
-from cxwl_depth import Camera, DeviceCapabilities, IMU_DTYPE, SdkError
+from cxwl_depth import Camera, ColorFrame, DeviceCapabilities, IMU_DTYPE, ImuBatch, ImuRateLimiter, SdkError
 from cxwl_depth import _native as n
 from cxwl_depth.frames import _copy_frame, _copy_batch
 
@@ -189,6 +189,68 @@ class Bindings(unittest.TestCase):
         self.assertFalse(caps.supports(7))
         with self.assertRaises(ValueError):
             Camera(device_id="a", product_sn="b")
+
+
+class ImuRates(unittest.TestCase):
+    def test_synchronized_configuration(self):
+        for hz in (0, 14, 16, 31, True, 30.0, "30"):
+            with self.assertRaises(ValueError):
+                Camera(device_id="id", synchronized=True, rgb_hz=hz)
+        with self.assertRaises(ValueError):
+            Camera(device_id="id", rgb_hz=30)
+        for hz in (-1, 1001, True, 500.0):
+            with self.assertRaises(ValueError):
+                Camera(device_id="id", synchronized=True, imu_max_hz=hz)
+        with self.assertRaises(ValueError):
+            Camera(device_id="id", imu=True, imu_max_hz=500)
+        with self.assertRaises(ValueError):
+            Camera(device_id="id", synchronized="false")
+
+    def test_color_sync(self):
+        def color(meta):
+            return ColorFrame(1, "A", 7, 8, 2, "cam", 1, meta, np.zeros((1, 1, 3), dtype=np.uint8))
+        self.assertFalse(color("").has_synced_tof)
+        self.assertFalse(color('{"sync_role":"intermediate"}').has_synced_tof)
+        frame = color('{"sync":{"rgb_sequence":7,"tof_sequence":3}}')
+        self.assertTrue(frame.has_synced_tof)
+        self.assertEqual(frame.sync["tof_sequence"], 3)
+
+    def test_fractional_rate_does_not_round_down_to_a_divisor(self):
+        a = np.zeros(1713, IMU_DTYPE)
+        a["sequence"] = np.arange(len(a))
+        a["timestamp_ns"] = a["sequence"] * 10**9 // len(a) + (2**63 + 100)
+        a["flags"] = 1
+        b = ImuBatch(1, "A", 1, 0, 0, 0, 0, a)
+        for target in (1, 333, 500, 1000):
+            chosen = ImuRateLimiter(target).select(b)
+            self.assertEqual(len(chosen), target)
+            np.testing.assert_array_equal(chosen, a[chosen["sequence"]])
+
+    def test_timed_selection_across_batches(self):
+        from dataclasses import replace
+        a = np.zeros(5, IMU_DTYPE)
+        a["sequence"] = np.arange(5)
+        a["flags"] = [0, 1, 1, 1, 1]
+        a["timestamp_ns"] = [0, 100, 1000099, 1000100, 1600000]
+        b = ImuBatch(1, "A", 1, 0, 0, 0, 2000000, a)
+        self.assertEqual(ImuRateLimiter().select(b)["sequence"].tolist(), [1, 2, 3, 4])
+        rate = ImuRateLimiter(1000)
+        chosen = rate.select(b)
+        self.assertEqual(chosen["sequence"].tolist(), [1, 3])
+        self.assertFalse(np.shares_memory(chosen, a))
+        self.assertEqual(len(rate.select(replace(b, samples=a[-1:]))), 0)
+        for update in (dict(discontinuity=4), dict(known_missing_before=24), dict(imu_epoch=2),
+                       dict(capture_generation="B"), dict(session_epoch=2)):
+            b = replace(b, discontinuity=0, known_missing_before=0)
+            b = replace(b, **update)
+            self.assertEqual(rate.select(b)["sequence"].tolist(), [1, 3])
+        a["flags"][0] = 32
+        self.assertEqual(rate.select(b)["sequence"].tolist(), [1, 3])
+        rate.reset()
+        self.assertEqual(len(rate.select(replace(b, samples=a[:0]))), 0)
+        for v in (-1, 1001, 500.0, True):
+            with self.assertRaises(ValueError):
+                ImuRateLimiter(v)
 
 
 if __name__ == "__main__":

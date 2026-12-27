@@ -70,7 +70,8 @@ QString hostAuthorizationId(const Identity &i) {
     return QString::fromLatin1(sha(hostPublicKey(credential(i,false))));
 }
 Capture start(const RvDeviceProfile &device,int mode,const QString &generation,const QString &expectedBoot,
-              bool imu,const QString &store) {
+              bool imu,const QString &store,int syncRgbHz) {
+    const bool synchronized=syncRgbHz!=0;
     auto i=verified(device);
     require(DeviceProfiles::modeMask({mode}) & (imu ? i.capabilities.imu_modes : i.capabilities.depth_modes),
             QStringLiteral("当前设备不支持所选档位与传感器组合"));
@@ -79,13 +80,32 @@ Capture start(const RvDeviceProfile &device,int mode,const QString &generation,c
     auto secret=Product::sessionKey(i);
     auto sync=qEnvironmentVariable("CXWL_DEPTH_RGB_TOF_SYNC","off").toLatin1();
     require(!imu || sync=="off",QStringLiteral("独立 IMU 采集要求关闭相位同步"));
+    if(synchronized) {
+        require(imu && i.supportsSync(syncRgbHz),QStringLiteral("相机服务不支持所选同步帧率"));
+        sync=syncRgbHz==30 ? "phase30" : "phase";
+    }
     QList<QByteArray> args{i.epoch.toLatin1(),generation.toLatin1(),QByteArray::number(mode),sync};
-    if(imu)args.append("IMU1");
+    if(imu)args.append(synchronized?"SYN1":"IMU1");
     auto response=request(i,secret,imu?"START2":"START",args,imu?68000:55000);
     auto data=response["capture"].toObject();auto receipt=data["receipt"].toObject();
     auto calibration=data["calibration"].toObject();
     try {
         require(!imu || response["imu_protocol"].toInt()==1,QStringLiteral("IMU 采集回执不匹配"));
+        if(synchronized) {
+            const auto fov=data["sensor_fov"].toInt(-1);
+            const auto iterations=data["iterations"].toInt(-1);
+            const auto threshold=data["threshold"].toInt(-1);
+            require(data["protocol"]=="SYN1" && data["generation"]==generation && data["boot_id"]==i.boot
+                && data["candidate_mode"]==mode && data["sensor_mode"]==RvCaptureContract::sensorMode(mode)
+                && data["sync_hz"]==15 && data["imu_batch_bytes"]==432 && data["cell_bytes"]==16
+                && (data["rgb_hz"]==syncRgbHz || (!data.contains("rgb_hz") && !i.syncRgb30 && syncRgbHz==15))
+                && data["period_ms"]==(syncRgbHz==30 && mode!=24 && mode!=25 ? 67 : 66)
+                && iterations>=99 && iterations<=10000 && threshold>=4 && threshold<=255
+                && data["processing_fov"]==6 && device.fov()==6 && fov>=0 && fov<=15
+                && QRegularExpression("^[0-9a-f]{32}$").match(response["grant"].toString()).hasMatch(),
+                QStringLiteral("三路同步回执与当前采集不符"));
+            return {i,secret,response["grant"].toString().toLatin1(),generation,data};
+        }
         require(dtofBoardReceipt(receipt,mode,generation,"1,1") && receipt["boot_id"]==i.boot
              && RvCaptureCalibration::valid(calibration,generation,device.fov(),true)
              && QRegularExpression("^[0-9a-f]{32}$").match(response["grant"].toString()).hasMatch(),QStringLiteral("采集代次或 F6 标定回执不匹配"));

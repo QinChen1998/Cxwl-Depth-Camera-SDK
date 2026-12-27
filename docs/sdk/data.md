@@ -7,7 +7,7 @@
 | 视频 | 2304×1296，RGB8；按 row_stride_bytes 读取 |
 | SNR | SubscribeEx 的 U8 图，传感器首峰 SNR，不是概率 |
 | 有效位图 | SubscribeEx 的 U8 原始有效位，与深度同序号和采集代次。0 表示无效，1 仍须检查距离 |
-| 时间 | 视频为主机单调时钟，深度为板端单调时钟，不可直接相减 |
+| 时间 | 普通采集的视频为主机单调时钟，深度为板端单调时钟，不可直接相减。三路同步时视频和深度均为板端单调时钟 |
 
 帧回调借出的 `image.data`、`device_id_utf8`、`capture_generation_utf8`、`metadata_json_utf8` 及扩展质量图在回调返回时失效。延后使用时按行复制像素，并复制所需字符串。`*Alloc` 查询另行分配的快照可在句柄关闭后读取，最后调用 `CxwlDepth_FreeJson`。`CxwlDepthQuality` 示例演示把距离、SNR 和有效位复制到调用方缓冲区。
 
@@ -123,7 +123,9 @@ for path in sorted(Path(".").glob("frame-*.ply")):
 
 SDK 从相机接收 ToF 坐标系的 XYZ。随包的独立配准示例提供普通 48×32 与原生 RGB 配套的内参、畸变参数和 ToF 到 RGB 的外参，同格式的自有标定也可加载。见 @ref sdk_registration 。
 
-两路序号独立，时间戳属于不同的时钟域。近似配对可在同一主机单调时钟记录两路回调到达时间，并评估传输与解码延迟。需要曝光时刻对齐时须另有同步依据。
+普通采集的两路序号独立，时间戳属于不同的时钟域。近似配对可在同一主机单调时钟记录两路回调到达时间，并评估传输与解码延迟。
+
+使用支持三路同步的 IMU 相机时，按 @ref sdk_motion 配置同步采集。彩色扩展回调内调用 `CxwlDepth_SynchronizedColor` 判断本帧有无配对深度。深度扩展回调内调用 `CxwlDepth_SynchronizedFrame` 直接读取匹配的彩色图和六轴样本。三路时间均来自板端单调时钟。时间匹配不改变像素位置或相机内外参，投影到彩色图时仍需空间配准。
 
 设备信息来自选中档案，profile_ready 表示设备档案的连接准备状态。实时连接状态通过 GetSessionStatus 查询。
 

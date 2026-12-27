@@ -68,13 +68,13 @@ class Decoder {
         }
     }
 public:
-    bool push(const Wire &w,Packet &packet) {
+    bool push(const Wire &w,Packet &packet,bool joinRunningStream=false) {
         if(!w.first || w.first>std::numeric_limits<uint64_t>::max()-count || (w.first-1)%count
             || w.words<216 || w.words>=2048 || !w.done || w.done>w.lo || w.lo>=w.hi
             || w.timer>0xffffff || (w.flags&~3u))throw std::runtime_error("Invalid IMU1 batch");
         for(const auto &s:w.samples)if(s.tick>0xffffff)throw std::runtime_error("Invalid IMU tick");
         uint32_t flags=w.flags;
-        uint64_t lost=w.first-1;
+        uint64_t lost=joinRunningStream?0:w.first-1;
         const bool output=!window.empty();
         if(output) {
             const auto &prev=window.back();

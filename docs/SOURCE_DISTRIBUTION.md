@@ -86,13 +86,13 @@ done
 
 ## 汇总三平台客户目录
 
-SDK 3.3.0 的主线交付矩阵如下。版本号来自 [产品配置](../sdk/product.json)，压缩包另附同名 `.sha256`。构建脚本中的 Linux `x64` 对应客户文件名中的 `x86-64`。
+SDK 3.4.0 的主线交付矩阵如下。版本号来自 [产品配置](../sdk/product.json)，压缩包另附同名 `.sha256`。构建脚本中的 Linux `x64` 对应客户文件名中的 `x86-64`。
 
 | 主机 | 基础版 | IMU 适配版 |
 |---|---|---|
-| Windows x64 | `CXWL-Depth-SDK-3.3.0-Base-Windows-x64.zip` | `CXWL-Depth-SDK-3.3.0-IMU-Windows-x64.zip` |
-| Linux x86-64 | `CXWL-Depth-SDK-3.3.0-Base-Linux-x86-64.tar.gz` | `CXWL-Depth-SDK-3.3.0-IMU-Linux-x86-64.tar.gz` |
-| Linux ARM64 | `CXWL-Depth-SDK-3.3.0-Base-Linux-ARM64.tar.gz` | `CXWL-Depth-SDK-3.3.0-IMU-Linux-ARM64.tar.gz` |
+| Windows x64 | `CXWL-Depth-SDK-3.4.0-Base-Windows-x64.zip` | `CXWL-Depth-SDK-3.4.0-IMU-Windows-x64.zip` |
+| Linux x86-64 | `CXWL-Depth-SDK-3.4.0-Base-Linux-x86-64.tar.gz` | `CXWL-Depth-SDK-3.4.0-IMU-Linux-x86-64.tar.gz` |
+| Linux ARM64 | `CXWL-Depth-SDK-3.4.0-Base-Linux-ARM64.tar.gz` | `CXWL-Depth-SDK-3.4.0-IMU-Linux-ARM64.tar.gz` |
 
 对单个客户按主机及所需数据流选择一个压缩包和对应校验文件。`00-SDK选型指南.md` 用于在本地汇总目录内选包。历史归档、开发暂存目录和本机验证目录均独立保存。GitHub 整版发布另按[发布规则](../CONTRIBUTING.md#github-releases)审批。
 

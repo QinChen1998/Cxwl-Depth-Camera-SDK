@@ -122,8 +122,8 @@ enum {
  * 用于 CxwlDepthFrame 的 `clock_domain` 字段。比较时间戳前须确认使用相同的时钟域。
  */
 enum {
-    CXWL_DEPTH_CLOCK_HOST_MONOTONIC = 1, /**< 主机单调时钟，用于视频帧的解码时间。 */
-    CXWL_DEPTH_CLOCK_BOARD_MONOTONIC = 2 /**< 板端单调时钟，用于深度帧的测量时间。 */
+    CXWL_DEPTH_CLOCK_HOST_MONOTONIC = 1, /**< 主机单调时钟，用于普通采集视频帧的解码时间。 */
+    CXWL_DEPTH_CLOCK_BOARD_MONOTONIC = 2 /**< 板端单调时钟，用于深度帧和三路同步的测量时间。 */
 };
 /** @brief 会话与设备管理事件
  *
@@ -225,11 +225,11 @@ typedef struct CxwlDepthFrame {
     uint64_t session_epoch; /**< SDK 生成的会话代次，用于区分重启、换档或恢复前后的帧。 */
     uint64_t sequence; /**< 帧在所属数据流内的序号。深度流使用板端测量序号。 */
     uint64_t timestamp_ns; /**< 帧时间戳，单位为纳秒。时钟来源由 `clock_domain` 指定。 */
-    uint32_t clock_domain; /**< 视频使用主机单调时钟，深度使用板端单调时钟。 */
+    uint32_t clock_domain; /**< 同步三路均使用板端单调时钟。普通采集的视频使用主机单调时钟。 */
     const char *device_id_utf8; /**< 帧来源设备的 UTF-8 标识。 */
     const char *capture_generation_utf8; /**< 当前板端采集代次的不透明 UTF-8 标识，按字节判等。 */
     CxwlDepthImage image; /**< 帧的主图像。视频为 RGB8，深度为小端 float32 径向距离（米），0 表示缺测。 */
-    const char *metadata_json_utf8; /**< 深度帧借用的 UTF-8 JSON，仅在回调期间可读，禁止传给 CxwlDepth_FreeJson。视频帧为 `NULL`。 */
+    const char *metadata_json_utf8; /**< 回调期间借用的 UTF-8 JSON，可能为 `NULL`，禁止传给 CxwlDepth_FreeJson。普通视频帧为空。已同步的彩色帧和深度帧均带有同组 `sync` 对象。 */
 } CxwlDepthFrame;
 
 /** @brief 接收一帧视频或深度图像。
@@ -402,7 +402,7 @@ typedef struct CxwlDepthCapabilities {
              video_pixel_format; /**< 视频像素格式，当前为 `CXWL_DEPTH_PIXEL_RGB8`。 */
     uint32_t has_snr, /**< 为 1 时，可通过扩展帧取得首峰 SNR 图。 */
              has_valid_mask, /**< 为 1 时，可通过扩展帧取得测距有效位图。 */
-             synchronized_rgb_depth, /**< 视频与深度的同步能力标志。当前为 0，两条数据流各自输出。 */
+             synchronized_rgb_depth, /**< 默认采集的视频与深度同步标志，当前为 0。三路同步能力由所选设备服务单独确认。 */
              max_sessions; /**< 同一进程的最大采集会话数，当前固定为 1。 */
 } CxwlDepthCapabilities;
 
@@ -1030,7 +1030,9 @@ CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_FreeJson(char *json_utf
 /** @brief 采集配置。默认关闭 IMU，独立 IMU 流不提供逐帧同步。 */
 enum {
     CXWL_MOTION_OFF = 0, /**< 默认只采集 RGB 和 ToF。 */
-    CXWL_MOTION_IMU = 1 /**< 额外启用六轴 IMU，独立派发。 */
+    CXWL_MOTION_IMU = 1, /**< 原始批次接口，保留预热样本和全部六轴数据。 */
+    CXWL_MOTION_SYNC = 2, /**< 三路同步。彩色和深度各 15 Hz。 */
+    CXWL_MOTION_SYNC_RGB30 = 3 /**< 三路同步。彩色 30 Hz，深度 15 Hz。 */
 };
 /** @brief 样本时间标志，可按位组合。只在 TIME_VALID 置位时使用板端单调时间。 */
 enum {
@@ -1088,6 +1090,47 @@ typedef struct CxwlDepthImuSample {
     uint32_t reserved; /**< 保留为零。 */
 } CxwlDepthImuSample;
 
+/** @brief 有同组深度的彩色扩展帧。字段仅在本次彩色回调内有效。 */
+typedef struct CxwlDepthSyncColor {
+    CxwlDepthFrameEx color; /**< 当前彩色帧。 */
+    uint64_t tof_sequence; /**< 同一采集代次内的配对深度序号。 */
+    uint64_t tof_ns; /**< 配对 ToF 积分中心的板端单调时间，单位为纳秒。 */
+} CxwlDepthSyncColor;
+
+/** @brief 在 SubscribeEx 彩色回调内读取配对信息。中间彩色帧、普通帧、其他流和空指针返回 NULL。 */
+static inline const CxwlDepthSyncColor *CxwlDepth_SynchronizedColor(const CxwlDepthFrameEx *frame)
+{
+    return frame && frame->size == sizeof(CxwlDepthSyncColor) &&
+           frame->frame.stream == CXWL_DEPTH_STREAM_VIDEO ?
+        (const CxwlDepthSyncColor *)frame : NULL;
+}
+
+/** @brief 同步三路的深度扩展帧。在 SubscribeEx 深度回调内用 CxwlDepth_SynchronizedFrame 读取。 */
+typedef struct CxwlDepthSyncFrame {
+    CxwlDepthFrameEx depth; /**< 同组深度、SNR 和有效位，时间为积分模型中心。 */
+    CxwlDepthImage rgb; /**< 板端同组完整彩色图，RGB8。 */
+    CxwlDepthImuSample imu; /**< 从全量六轴样本中选出的原始样本，独立于输出频率。 */
+    uint64_t rgb_ns; /**< 同组彩色帧的板端时刻，单位为纳秒。 */
+    uint64_t publish_ns; /**< ToF 结果发布的板端时刻，单位为纳秒。 */
+    uint64_t sof_ns; /**< 帧起始的板端时刻，单位为纳秒。 */
+    uint64_t span_ns; /**< 三路时间戳中最大值与最小值之差，单位为纳秒。 */
+    uint64_t bound_ns; /**< 计入 IMU 时间区间的跨度上界，单位为纳秒。 */
+    uint32_t rgb_sequence; /**< 同组彩色帧的序号。 */
+    uint32_t sensor_frame; /**< 传感器帧号。 */
+    uint32_t imu_epoch; /**< 匹配样本所在的 IMU 连续区间编号。 */
+    uint32_t warning; /**< 本组的同步告警位。 */
+    uint32_t rejected; /**< 本次采集累计未锁定或被拒绝的组数。 */
+    uint32_t host_dropped; /**< 本次采集主机累计丢弃的完整组数。 */
+} CxwlDepthSyncFrame;
+
+/** @brief 返回同组借用视图。普通帧、视频帧或空指针返回 NULL。 */
+static inline const CxwlDepthSyncFrame *CxwlDepth_SynchronizedFrame(const CxwlDepthFrameEx *frame)
+{
+    return frame && frame->size == sizeof(CxwlDepthSyncFrame) &&
+           frame->frame.stream == CXWL_DEPTH_STREAM_DEPTH ?
+        (const CxwlDepthSyncFrame *)frame : NULL;
+}
+
 /** @brief IMU 批次。指针和样本均仅在本次回调中有效。 */
 typedef struct CxwlDepthImuBatch {
     uint32_t size, count; /**< 结构字节数及 samples 数组长度。 */
@@ -1098,6 +1141,56 @@ typedef struct CxwlDepthImuBatch {
     uint64_t fifo_done_ns; /**< 板端读完该批 FIFO 的单调时间，不代表单样本测量时间。 */
     const CxwlDepthImuSample *samples; /**< 按序号排列的样本。 */
 } CxwlDepthImuBatch;
+
+/** @brief 单路 IMU 消费者的选样状态。首次使用或更换相机时清零，跨批次保留。 */
+typedef struct CxwlDepthImuRateLimiter {
+    uint64_t session_epoch; /**< 当前会话代次。 */
+    uint64_t start_ns; /**< 首个选中样本的板端时刻，单位为纳秒。 */
+    uint64_t last_ns; /**< 上一个选中样本的板端时刻，单位为纳秒。 */
+    uint32_t imu_epoch; /**< 当前 IMU 连续区间编号。 */
+    uint32_t started; /**< 当前区间已选中过有效样本时为 1。 */
+} CxwlDepthImuRateLimiter;
+
+/**
+ * @brief 按板端样本时间划分等宽时间段，每段保留首个有效样本。不改变硬件采样率。
+ * @param state 每个消费者独立的选样状态，连续传入每批的全部索引。
+ * @param batch 当前回调中的原始批次。
+ * @param index 从 0 到 count - 1，按顺序传入。
+ * @param max_hz 目标平均频率，1 至 1000 Hz。0 保留全部时间有效的样本。
+ * @return 1 表示选中，0 表示跳过，-1 表示参数错误。
+ * @note 使用板端样本时间，首个有效样本立即选中。换代、时钟重置或批次缺口后重新计时。
+ *       本函数不做插值或抗混叠滤波。原始序号、时间、队列统计和回调次数均不改变。
+ */
+static inline int CxwlDepth_SelectImuSample(
+    CxwlDepthImuRateLimiter *state, const CxwlDepthImuBatch *batch, uint32_t index, uint32_t max_hz)
+{
+    const CxwlDepthImuSample *sample;
+    if (!state || !batch || batch->size < sizeof(*batch) || !batch->samples ||
+        index >= batch->count || max_hz > 1000u) return -1;
+    sample = batch->samples + index;
+    if (state->session_epoch != batch->session_epoch || state->imu_epoch != batch->imu_epoch ||
+        (!index && (batch->discontinuity || batch->known_missing_before)) ||
+        (sample->flags & CXWL_IMU_CLOCK_RESET)) {
+        state->session_epoch = batch->session_epoch;
+        state->imu_epoch = batch->imu_epoch;
+        state->started = 0;
+    }
+    if (!(sample->flags & CXWL_IMU_TIME_VALID)) return 0;
+    if (!state->started) state->start_ns = sample->timestamp_ns;
+    if (max_hz && state->started) {
+        uint64_t t, prev;
+        if (sample->timestamp_ns <= state->last_ns) return 0;
+        t = sample->timestamp_ns - state->start_ns;
+        prev = state->last_ns - state->start_ns;
+        /* Split off complete seconds before multiplying, including after long uptimes. */
+        if (t / 1000000000u == prev / 1000000000u &&
+            t % 1000000000u * max_hz / 1000000000u ==
+            prev % 1000000000u * max_hz / 1000000000u) return 0;
+    }
+    state->last_ns = sample->timestamp_ns;
+    state->started = 1;
+    return 1;
+}
 
 /** @brief 当前代次的输入、派发和丢样统计。计数单位以字段说明为准。 */
 typedef struct CxwlDepthMotionStatus {
@@ -1190,7 +1283,7 @@ typedef struct CxwlDepthStreamOptions {
     uint32_t size; /**< 调用前设置为 sizeof(CxwlDepthStreamOptions)。 */
     uint32_t mode; /**< 公开档位 1 至 6。 */
     uint32_t tof_index; /**< 从 0 开始的物理来源索引。当前仅 0 可用。 */
-    uint32_t motion_profile; /**< CXWL_MOTION_OFF 或 CXWL_MOTION_IMU。 */
+    uint32_t motion_profile; /**< CXWL_MOTION_OFF、CXWL_MOTION_IMU、CXWL_MOTION_SYNC 或 CXWL_MOTION_SYNC_RGB30。同步时独立 IMU 默认输出 1000 Hz。 */
     uint32_t queue_batches; /**< IMU 队列批数，0 使用默认值，最大 256。 */
 } CxwlDepthStreamOptions;
 
@@ -1238,6 +1331,29 @@ CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_SetTofMount(
 CXWL_DEPTH_API CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_ConfigureStreams(
     CxwlDepthSession *session, const CxwlDepthStreamOptions *options);
 
+/** @brief 三路同步使用的选项。首成员的 size 填写整个结构大小。 */
+typedef struct CxwlDepthSyncOptions {
+    CxwlDepthStreamOptions streams; /**< motion_profile 选 CXWL_MOTION_SYNC 或 CXWL_MOTION_SYNC_RGB30。 */
+    uint32_t imu_max_hz; /**< 独立 IMU 回调的目标平均频率，单位为 Hz。1 至 1000，0 交付完整原始批次，含预热样本。 */
+} CxwlDepthSyncOptions;
+
+/** @brief 停采并空闲时选择同步档位。rgb_hz 选 15 或 30，深度均为 15 Hz。设备不支持时返回 UNAVAILABLE。 */
+static inline CxwlDepthResult CxwlDepth_ConfigureSynchronizedRgb(
+    CxwlDepthSession *session, uint32_t mode, uint32_t rgb_hz, uint32_t imu_max_hz, uint32_t queue_batches)
+{
+    CxwlDepthSyncOptions options = {{sizeof(CxwlDepthSyncOptions), mode, 0, CXWL_MOTION_SYNC, queue_batches}, imu_max_hz};
+    if (rgb_hz == 30) options.streams.motion_profile = CXWL_MOTION_SYNC_RGB30;
+    else if (rgb_hz != 15) return CXWL_DEPTH_INVALID_ARGUMENT;
+    return CxwlDepth_ConfigureStreams(session, &options.streams);
+}
+
+/** @brief 彩色和深度各 15 Hz 的三路同步。推荐 IMU 1000 Hz，队列填 0 使用默认值。 */
+static inline CxwlDepthResult CxwlDepth_ConfigureSynchronized(
+    CxwlDepthSession *session, uint32_t mode, uint32_t imu_max_hz, uint32_t queue_batches)
+{
+    return CxwlDepth_ConfigureSynchronizedRgb(session, mode, 15, imu_max_hz, queue_batches);
+}
+
 #pragma pack(pop)
 
 #if defined(__cplusplus) && (defined(_MSC_VER) || __cplusplus >= 201103L)
@@ -1266,6 +1382,9 @@ CXWL_DEPTH_LAYOUT(imu_batch, sizeof(CxwlDepthImuBatch) == 64 && offsetof(CxwlDep
 CXWL_DEPTH_LAYOUT(motion_status, sizeof(CxwlDepthMotionStatus) == 112);
 CXWL_DEPTH_LAYOUT(device_capabilities, sizeof(CxwlDepthDeviceCapabilities) == 36 && offsetof(CxwlDepthDeviceCapabilities, tof_mount_degrees) == 28);
 CXWL_DEPTH_LAYOUT(stream_options, sizeof(CxwlDepthStreamOptions) == 20);
+CXWL_DEPTH_LAYOUT(sync_options, sizeof(CxwlDepthSyncOptions) == 24 && offsetof(CxwlDepthSyncOptions, imu_max_hz) == 20);
+CXWL_DEPTH_LAYOUT(sync_frame, sizeof(CxwlDepthSyncFrame) == 352 && offsetof(CxwlDepthSyncFrame, imu) == 208);
+CXWL_DEPTH_LAYOUT(sync_color, sizeof(CxwlDepthSyncColor) == 192 && offsetof(CxwlDepthSyncColor, tof_sequence) == 176);
 #undef CXWL_DEPTH_LAYOUT
 
 #ifdef __cplusplus

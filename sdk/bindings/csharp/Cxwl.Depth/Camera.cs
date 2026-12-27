@@ -25,9 +25,26 @@ public sealed unsafe class Camera : IDisposable
     public DeviceCapabilities Device { get; }
     public long DroppedEvents { get; private set; }
 
+    private readonly bool sync;
+    private readonly uint syncProfile;
+    private readonly uint outputHz;
+
     public Camera(string runtime, string identifier, int mode = 1, bool imu = false, bool bySerial = false,
                   string? registry = null, bool color = true, int queueSize = 16)
+        : this(runtime, identifier, false, 1000, mode, imu, bySerial, registry, color, queueSize) { }
+
+    public Camera(string runtime, string identifier, bool synchronized, int imuMaxHz = 1000,
+                  int mode = 1, bool imu = false, bool bySerial = false, string? registry = null,
+                  bool color = true, int queueSize = 16, int? rgbHz = null)
     {
+        if (rgbHz.HasValue && (!synchronized || rgbHz is not (15 or 30)))
+            throw new ArgumentOutOfRangeException(nameof(rgbHz));
+        syncProfile = rgbHz == 30 ? 3u : 2u;
+        if (imuMaxHz is < 0 or > 1000 || (!synchronized && imuMaxHz != 1000))
+            throw new ArgumentOutOfRangeException(nameof(imuMaxHz));
+        sync = synchronized;
+        outputHz = (uint)imuMaxHz;
+        imu |= sync;
         ValidateString(identifier);
         if (mode is < 1 or > 6) throw new ArgumentOutOfRangeException(nameof(mode));
         if (queueSize <= 0) throw new ArgumentOutOfRangeException(nameof(queueSize));
@@ -68,8 +85,9 @@ public sealed unsafe class Camera : IDisposable
 
     private void Start(int mode)
     {
-        var settings = new Streams { Size = (uint)sizeof(Streams), Mode = (uint)mode,
-                                    MotionProfile = useImu ? 1u : 0u, QueueBatches = useImu ? 256u : 0u };
+        var settings = new Streams { Size = (uint)sizeof(Streams) - (sync ? 0u : sizeof(uint)), Mode = (uint)mode,
+                                    MotionProfile = sync ? syncProfile : useImu ? 1u : 0u,
+                                    QueueBatches = useImu ? 256u : 0u, ImuMaxHz = outputHz };
         Check(CxwlDepth_ConfigureStreams(session, in settings), "ConfigureStreams");
         Check(CxwlDepth_Start(session), "Start");
         currentMode = mode;

@@ -1,6 +1,6 @@
 # CXWL Depth Camera SDK API 参考
 
-SDK v3.3.0 (3.3.0) / ABI v3 · Windows x64 · USB 直连。59 个公开函数。
+SDK v3.4.0 (3.4.0) / ABI v3 · Windows x64 · USB 直连。59 个公开函数。
 
 相关的数值、配置和函数指针见 [枚举值](#枚举值)、[宏定义](#宏定义)和[回调类型](#回调类型)。
 
@@ -99,6 +99,7 @@ Subscribe 提供图像帧，SubscribeEx 还提供深度帧对应的 SNR 和有�
 | [`CxwlDepthFrameEx`](#cxwldepthframeex) | 扩展帧回调提供的基础帧和同帧测量质量图。 |
 | [`CxwlDepthImage`](#cxwldepthimage) | 描述一幅图像的像素缓冲区、尺寸、行跨度和格式。 |
 | [`CxwlDepthImuBatch`](#cxwldepthimubatch) | IMU 批次。指针和样本均仅在本次回调中有效。 |
+| [`CxwlDepthImuRateLimiter`](#cxwldepthimuratelimiter) | 单路 IMU 消费者的选样状态。首次使用或更换相机时清零，跨批次保留。 |
 | [`CxwlDepthImuSample`](#cxwldepthimusample) | 单个六轴样本，沿传感器自身 XYZ 轴排列。数组步长固定为 80 字节。 |
 | [`CxwlDepthManagerStatus`](#cxwldepthmanagerstatus) | 设备管理器的可操作状态、维护状态及 USB 检查结果标识。 |
 | [`CxwlDepthMotionCapabilities`](#cxwldepthmotioncapabilities) | 所选相机服务的 IMU 能力。imu_modes 的位序为公开档位值减一。 |
@@ -108,6 +109,9 @@ Subscribe 提供图像帧，SubscribeEx 还提供深度帧对应的 SNR 和有�
 | [`CxwlDepthPoint`](#cxwldepthpoint) | 点云中一个三维点的坐标，也用来表示标称单位射线的三个分量。 |
 | [`CxwlDepthSessionStatus`](#cxwldepthsessionstatus) | 采集会话的状态快照，包含连接进度、两条数据流状态及切档信息。 |
 | [`CxwlDepthStreamOptions`](#cxwldepthstreamoptions) | 一次选择深度来源、档位及可选六轴流。 |
+| [`CxwlDepthSyncColor`](#cxwldepthsynccolor) | 有同组深度的彩色扩展帧。字段仅在本次彩色回调内有效。 |
+| [`CxwlDepthSyncFrame`](#cxwldepthsyncframe) | 同步三路的深度扩展帧。在 SubscribeEx 深度回调内用 CxwlDepth_SynchronizedFrame 读取。 |
+| [`CxwlDepthSyncOptions`](#cxwldepthsyncoptions) | 三路同步使用的选项。首成员的 size 填写整个结构大小。 |
 | [`CxwlDepthVersionInfo`](#cxwldepthversioninfo) | SDK 的语义版本、ABI 版本和编译时间。 |
 
 ## 接口索引
@@ -1191,7 +1195,7 @@ ABI v3 的六档采集能力、图像格式、测量质量数据和会话能力�
 | `video_pixel_format` | `uint32_t` | 视频像素格式，当前为 CXWL_DEPTH_PIXEL_RGB8。 |
 | `has_snr` | `uint32_t` | 为 1 时，可通过扩展帧取得首峰 SNR 图。 |
 | `has_valid_mask` | `uint32_t` | 为 1 时，可通过扩展帧取得测距有效位图。 |
-| `synchronized_rgb_depth` | `uint32_t` | 视频与深度的同步能力标志。当前为 0，两条数据流各自输出。 |
+| `synchronized_rgb_depth` | `uint32_t` | 默认采集的视频与深度同步标志，当前为 0。三路同步能力由所选设备服务单独确认。 |
 | `max_sessions` | `uint32_t` | 同一进程的最大采集会话数，当前固定为 1。 |
 
 ### CxwlDepthConnectOptions
@@ -1267,11 +1271,11 @@ ABI v3 的六档采集能力、图像格式、测量质量数据和会话能力�
 | `session_epoch` | `uint64_t` | SDK 生成的会话代次，用于区分重启、换档或恢复前后的帧。 |
 | `sequence` | `uint64_t` | 帧在所属数据流内的序号。深度流使用板端测量序号。 |
 | `timestamp_ns` | `uint64_t` | 帧时间戳，单位为纳秒。时钟来源由 clock_domain 指定。 |
-| `clock_domain` | `uint32_t` | 视频使用主机单调时钟，深度使用板端单调时钟。 |
+| `clock_domain` | `uint32_t` | 同步三路均使用板端单调时钟。普通采集的视频使用主机单调时钟。 |
 | `device_id_utf8` | `const char *` | 帧来源设备的 UTF-8 标识。 |
 | `capture_generation_utf8` | `const char *` | 当前板端采集代次的不透明 UTF-8 标识，按字节判等。 |
 | `image` | `CxwlDepthImage` | 帧的主图像。视频为 RGB8，深度为小端 float32 径向距离（米），0 表示缺测。 |
-| `metadata_json_utf8` | `const char *` | 深度帧借用的 UTF-8 JSON，仅在回调期间可读，禁止传给 CxwlDepth_FreeJson。视频帧为 NULL。 |
+| `metadata_json_utf8` | `const char *` | 回调期间借用的 UTF-8 JSON，可能为 NULL，禁止传给 CxwlDepth_FreeJson。普通视频帧为空。已同步的彩色帧和深度帧均带有同组 sync 对象。 |
 
 ### CxwlDepthFrameEx
 
@@ -1317,6 +1321,18 @@ IMU 批次。指针和样本均仅在本次回调中有效。
 | `known_missing_before` | `uint64_t` | 首个序号和本批之前已知的缺失样本数。 |
 | `fifo_done_ns` | `uint64_t` | 板端读完该批 FIFO 的单调时间，不代表单样本测量时间。 |
 | `samples` | `const CxwlDepthImuSample *` | 按序号排列的样本。 |
+
+### CxwlDepthImuRateLimiter
+
+单路 IMU 消费者的选样状态。首次使用或更换相机时清零，跨批次保留。
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| `session_epoch` | `uint64_t` | 当前会话代次。 |
+| `start_ns` | `uint64_t` | 首个选中样本的板端时刻，单位为纳秒。 |
+| `last_ns` | `uint64_t` | 上一个选中样本的板端时刻，单位为纳秒。 |
+| `imu_epoch` | `uint32_t` | 当前 IMU 连续区间编号。 |
+| `started` | `uint32_t` | 当前区间已选中过有效样本时为 1。 |
 
 ### CxwlDepthImuSample
 
@@ -1459,8 +1475,48 @@ IMU 批次。指针和样本均仅在本次回调中有效。
 | `size` | `uint32_t` | 调用前设置为 sizeof(CxwlDepthStreamOptions)。 |
 | `mode` | `uint32_t` | 公开档位 1 至 6。 |
 | `tof_index` | `uint32_t` | 从 0 开始的物理来源索引。当前仅 0 可用。 |
-| `motion_profile` | `uint32_t` | CXWL_MOTION_OFF 或 CXWL_MOTION_IMU。 |
+| `motion_profile` | `uint32_t` | CXWL_MOTION_OFF、CXWL_MOTION_IMU、CXWL_MOTION_SYNC 或 CXWL_MOTION_SYNC_RGB30。同步时独立 IMU 默认输出 1000 Hz。 |
 | `queue_batches` | `uint32_t` | IMU 队列批数，0 使用默认值，最大 256。 |
+
+### CxwlDepthSyncColor
+
+有同组深度的彩色扩展帧。字段仅在本次彩色回调内有效。
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| `color` | `CxwlDepthFrameEx` | 当前彩色帧。 |
+| `tof_sequence` | `uint64_t` | 同一采集代次内的配对深度序号。 |
+| `tof_ns` | `uint64_t` | 配对 ToF 积分中心的板端单调时间，单位为纳秒。 |
+
+### CxwlDepthSyncFrame
+
+同步三路的深度扩展帧。在 SubscribeEx 深度回调内用 CxwlDepth_SynchronizedFrame 读取。
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| `depth` | `CxwlDepthFrameEx` | 同组深度、SNR 和有效位，时间为积分模型中心。 |
+| `rgb` | `CxwlDepthImage` | 板端同组完整彩色图，RGB8。 |
+| `imu` | `CxwlDepthImuSample` | 从全量六轴样本中选出的原始样本，独立于输出频率。 |
+| `rgb_ns` | `uint64_t` | 同组彩色帧的板端时刻，单位为纳秒。 |
+| `publish_ns` | `uint64_t` | ToF 结果发布的板端时刻，单位为纳秒。 |
+| `sof_ns` | `uint64_t` | 帧起始的板端时刻，单位为纳秒。 |
+| `span_ns` | `uint64_t` | 三路时间戳中最大值与最小值之差，单位为纳秒。 |
+| `bound_ns` | `uint64_t` | 计入 IMU 时间区间的跨度上界，单位为纳秒。 |
+| `rgb_sequence` | `uint32_t` | 同组彩色帧的序号。 |
+| `sensor_frame` | `uint32_t` | 传感器帧号。 |
+| `imu_epoch` | `uint32_t` | 匹配样本所在的 IMU 连续区间编号。 |
+| `warning` | `uint32_t` | 本组的同步告警位。 |
+| `rejected` | `uint32_t` | 本次采集累计未锁定或被拒绝的组数。 |
+| `host_dropped` | `uint32_t` | 本次采集主机累计丢弃的完整组数。 |
+
+### CxwlDepthSyncOptions
+
+三路同步使用的选项。首成员的 size 填写整个结构大小。
+
+| 成员 | 类型 | 说明 |
+|---|---|---|
+| `streams` | `CxwlDepthStreamOptions` | motion_profile 选 CXWL_MOTION_SYNC 或 CXWL_MOTION_SYNC_RGB30。 |
+| `imu_max_hz` | `uint32_t` | 独立 IMU 回调的目标平均频率，单位为 Hz。1 至 1000，0 交付完整原始批次，含预热样本。 |
 
 ### CxwlDepthVersionInfo
 
@@ -1542,8 +1598,8 @@ SDK 的语义版本、ABI 版本和编译时间。
 
 | 常量 | 取值 | 说明 |
 |---|---|---|
-| `CXWL_DEPTH_CLOCK_HOST_MONOTONIC` | `1` | 主机单调时钟，用于视频帧的解码时间。 |
-| `CXWL_DEPTH_CLOCK_BOARD_MONOTONIC` | `2` | 板端单调时钟，用于深度帧的测量时间。 |
+| `CXWL_DEPTH_CLOCK_HOST_MONOTONIC` | `1` | 主机单调时钟，用于普通采集视频帧的解码时间。 |
+| `CXWL_DEPTH_CLOCK_BOARD_MONOTONIC` | `2` | 板端单调时钟，用于深度帧和三路同步的测量时间。 |
 
 ### 会话与设备管理事件
 
@@ -1660,7 +1716,9 @@ SDK 的语义版本、ABI 版本和编译时间。
 | 常量 | 取值 | 说明 |
 |---|---|---|
 | `CXWL_MOTION_OFF` | `0` | 默认只采集 RGB 和 ToF。 |
-| `CXWL_MOTION_IMU` | `1` | 额外启用六轴 IMU，独立派发。 |
+| `CXWL_MOTION_IMU` | `1` | 原始批次接口，保留预热样本和全部六轴数据。 |
+| `CXWL_MOTION_SYNC` | `2` | 三路同步。彩色和深度各 15 Hz。 |
+| `CXWL_MOTION_SYNC_RGB30` | `3` | 三路同步。彩色 30 Hz，深度 15 Hz。 |
 
 ### 样本时间标志，可按位组合。只在 TIME_VALID 置位时使用板端单调时间。
 
@@ -1726,15 +1784,15 @@ SDK 的语义版本、ABI 版本和编译时间。
 | `CXWL_DEPTH_CALL` | `__cdecl` | 指定 SDK 函数和回调的调用约定。定义回调函数时，将此宏放在函数名之前，例如 void CXWL_DEPTH_CALL on_event(...)。 |
 | `CXWL_DEPTH_WIDTH` | `48u` | 48×32 基线档的列数。实际深度和点云宽度取当前帧的 image.width。 |
 | `CXWL_DEPTH_HEIGHT` | `32u` | 48×32 基线档的行数。实际深度和点云高度取当前帧的 image.height。 |
-| `CXWL_DEPTH_VERSION` | `"3.3.0"` | SDK 语义版本字符串。 |
+| `CXWL_DEPTH_VERSION` | `"3.4.0"` | SDK 语义版本字符串。 |
 | `CXWL_DEPTH_VERSION_MAJOR` | `3` | SDK 主版本号。 |
-| `CXWL_DEPTH_VERSION_MINOR` | `3` | SDK 次版本号。 |
+| `CXWL_DEPTH_VERSION_MINOR` | `4` | SDK 次版本号。 |
 | `CXWL_DEPTH_VERSION_PATCH` | `0` | SDK 修订版本号。 |
 | `CXWL_DEPTH_ABI_VERSION` | `3u` | 当前 C 接口的 ABI 版本。首次创建句柄前与 CxwlDepth_AbiVersion() 比较。 |
-| `CXWL_DEPTH_FILE_VERSION` | `3,3,0,0` |  |
-| `CXWL_DEPTH_FILE_VERSION_STRING` | `"3.3.0.0"` |  |
+| `CXWL_DEPTH_FILE_VERSION` | `3,4,0,0` |  |
+| `CXWL_DEPTH_FILE_VERSION_STRING` | `"3.4.0.0"` |  |
 | `CXWL_DEPTH_PRODUCT_NAME` | `"RGBD 深度相机"` |  |
-| `CXWL_DEPTH_RELEASE_DATE` | `"2026-12-26"` |  |
+| `CXWL_DEPTH_RELEASE_DATE` | `"2026-12-27"` |  |
 | `CXWL_DEPTH_COPYRIGHT` | `"Copyright (C) 2026 RGBD Depth Camera SDK authors"` |  |
 
 ## 回调类型
@@ -2097,7 +2155,7 @@ C++17 对应 `cxwl::Session(manager.get(), identifier, scan_id)`、`device_capab
 | 视频 | 2304×1296，RGB8；按 row_stride_bytes 读取 |
 | SNR | SubscribeEx 的 U8 图，传感器首峰 SNR，不是概率 |
 | 有效位图 | SubscribeEx 的 U8 原始有效位，与深度同序号和采集代次。0 表示无效，1 仍须检查距离 |
-| 时间 | 视频为主机单调时钟，深度为板端单调时钟，不可直接相减 |
+| 时间 | 普通采集的视频为主机单调时钟，深度为板端单调时钟，不可直接相减。三路同步时视频和深度均为板端单调时钟 |
 
 帧回调借出的 `image.data`、`device_id_utf8`、`capture_generation_utf8`、`metadata_json_utf8` 及扩展质量图在回调返回时失效。延后使用时按行复制像素，并复制所需字符串。`*Alloc` 查询另行分配的快照可在句柄关闭后读取，最后调用 `CxwlDepth_FreeJson`。`CxwlDepthQuality` 示例演示把距离、SNR 和有效位复制到调用方缓冲区。
 
@@ -2213,7 +2271,9 @@ for path in sorted(Path(".").glob("frame-*.ply")):
 
 SDK 从相机接收 ToF 坐标系的 XYZ。随包的独立配准示例提供普通 48×32 与原生 RGB 配套的内参、畸变参数和 ToF 到 RGB 的外参，同格式的自有标定也可加载。见 [深度与彩色配准](#用内参和外参将-tof-深度配准到彩色图) 。
 
-两路序号独立，时间戳属于不同的时钟域。近似配对可在同一主机单调时钟记录两路回调到达时间，并评估传输与解码延迟。需要曝光时刻对齐时须另有同步依据。
+普通采集的两路序号独立，时间戳属于不同的时钟域。近似配对可在同一主机单调时钟记录两路回调到达时间，并评估传输与解码延迟。
+
+使用支持三路同步的 IMU 相机时，按 @ref sdk_motion 配置同步采集。彩色扩展回调内调用 `CxwlDepth_SynchronizedColor` 判断本帧有无配对深度。深度扩展回调内调用 `CxwlDepth_SynchronizedFrame` 直接读取匹配的彩色图和六轴样本。三路时间均来自板端单调时钟。时间匹配不改变像素位置或相机内外参，投影到彩色图时仍需空间配准。
 
 设备信息来自选中档案，profile_ready 表示设备档案的连接准备状态。实时连接状态通过 GetSessionStatus 查询。
 
@@ -2238,12 +2298,94 @@ SDK 3.2.0 在 ABI v3 上增加四个 IMU 入口。原有 RGB、深度、SNR、�
 
 传给接口的结构先清零，再填 `size`。所有操作和回调在会话所有者线程执行。通过 `CxwlDepth_Open` 创建初始停止的会话，使用 `CxwlDepth_SelectDevice` 选择已登记 ID，然后设置档位、查询能力、设置选项、订阅并 `CxwlDepth_Start`。正在采集的会话须先调用 `CxwlDepth_Stop`，继续派发直到 `GetSessionStatus` 报告 `STOPPED` 且 `busy == 0`。使用 `CxwlDepth_Connect` 等自动开流接口时也遵循此规则。原有程序无需修改即可继续采集双流。
 
+### 三路同步
+
+需要逐帧读取配对结果时，先关闭其他采集程序。在 IMU 适配版示例的选机参数后加 `--sync`。不加该选项时，原有双流和独立 IMU 采集方式保持不变。
+
+| 用途 | 示例命令 | 锁定后的输出 |
+|---|---|---|
+| 只使用配对数据 | `CxwlDepthImu --id ID --sync` | 彩色和深度各约 15 Hz，每张彩色图都有配对深度 |
+| 同时显示较流畅的彩色画面 | `CxwlDepthCppImu --id ID --sync --rgb-hz 30 --imu-max-hz 500` | 彩色约 30 Hz，深度约 15 Hz，每两组之间多一张彩色图 |
+
+`--rgb-hz` 可选 15 或 30，省略时为 15。两档均按 ToF 帧率交付同步组。中间彩色帧只有自身的图像、序号和时间，不会沿用上一组的深度或 IMU。仅使用同步组时选 15 Hz 可减少彩色图采集、编码、传输和解码的开销。切换帧率须先停采，等会话空闲后重新配置和启动。
+
+三路同步要求相机配有 IMU、当前档位支持三流且采集服务支持 SYN1。六个公开档位均可请求。仅有 `imu_modes` 不能确认支持同步。旧服务返回 `CXWL_DEPTH_UNAVAILABLE`。如需继续使用独立流，在空闲时显式改选 `CXWL_MOTION_IMU`。请使用配套的头文件和运行库。
+
+同步采集要求相机保存的测距周期为 66 毫秒，沿用已保存的主积分计数和信噪比阈值。彩色 30 Hz 时，8×8、16×16 的普通和高精度档仅在本次采集中使用 67 毫秒周期，给彩色调相留出余量。其余组合均为 66 毫秒。不会改写已保存的采集参数。深度帧元数据的 `period_ms`、`iterations` 和 `threshold` 分别给出读回的周期、积分计数和阈值。读回不符时不启动。若相机仅支持 15 Hz 同步，请显式选 15 Hz，SDK 不会自动降档。
+
+帧率为目标值。过长的积分时间可能影响锁定。测量实际帧率时，取同一采集代次内序号连续的同类帧，用帧间隔数除以首尾时间差。按时间戳统计时注意换算纳秒和秒。
+
+```c
+/* 在停采且空闲时配置。以下调用返回成功后再订阅和启动。 */
+CxwlDepthResult rc = CxwlDepth_ConfigureSynchronizedRgb(session, CXWL_DEPTH_BOARD, 30, 1000, 256);
+```
+
+以上后三项依次是彩色目标帧率、独立 IMU 输出频率和队列批数。`CxwlDepth_ConfigureSynchronized(session, CXWL_DEPTH_BOARD, 1000, 256)` 使用彩色 15 Hz。也可给 `CxwlDepth_ConfigureStreams` 传入原大小的 `CxwlDepthStreamOptions`，将 `motion_profile` 设为 `CXWL_MOTION_SYNC` 或 `CXWL_MOTION_SYNC_RGB30`，独立六轴回调默认按 1000 Hz 输出。
+
+C++ 调用 `camera.configure_synchronized(CXWL_DEPTH_BOARD)` 或 `camera.configure_synchronized(CXWL_DEPTH_BOARD, 1000, 256, 30)`。配置后用 `CxwlDepth_SubscribeEx` 订阅图像，需要连续六轴数据时另订阅 `CxwlDepth_SubscribeImu`。
+
+```c
+static void CXWL_DEPTH_CALL receive_frame(void *user, const CxwlDepthFrameEx *frame)
+{
+    if (frame->frame.stream == CXWL_DEPTH_STREAM_VIDEO) {
+        const CxwlDepthSyncColor *match = CxwlDepth_SynchronizedColor(frame);
+        if (match) {
+            /* match->tof_sequence 和 match->tof_ns 是配对深度的序号和时间。 */
+        }
+        return;
+    }
+    const CxwlDepthSyncFrame *pair = CxwlDepth_SynchronizedFrame(frame);
+    if (!pair) return;
+    /* 在这里使用 pair->rgb、pair->depth 和 pair->imu。
+       需要留到回调外的图像、质量图及元数据均须复制。 */
+    (void)user;
+}
+```
+
+锁定前可能先收到 IMU 批次。锁定后每组先回调彩色帧，再回调深度帧，约每秒 15 组。只处理整组时，在深度回调内读取一次即可。彩色帧和普通深度帧调用 `CxwlDepth_SynchronizedFrame` 返回 `NULL`。读取同帧 XYZ 时仍将 `&pair->depth.frame` 传给 `CxwlDepth_GetFramePointCloud`。
+
+在彩色扩展回调内，`CxwlDepth_SynchronizedColor` 返回非空指针表示本帧已配对。普通彩色帧和中间彩色帧均返回 `NULL`。使用基础回调时，先检查 `metadata_json_utf8` 是否非空。同步采集的 `rgb_hz` 表示目标彩色帧率。`sync_role` 为 `paired` 时，`sync.rgb_sequence` 等于当前彩色帧的 `sequence`，`sync.tof_sequence` 给出对应的深度帧序号。`sync_role` 为 `intermediate` 时没有 `sync` 对象。请勿根据帧号奇偶或到达顺序推断。
+
+应用分别缓存两路数据时，还要核对 `session_epoch`、`capture_generation_utf8` 以及同组的彩色和深度帧序号。只有收到匹配的深度帧后，才能在应用中同时使用两张图。回调结束前须复制需要保留的字段和像素。
+
+主机待回调队列在 15 Hz 时最多保留 8 张彩色图，30 Hz 时最多保留 16 张。队列满时优先舍弃中间帧。帧元数据的 `intermediate_dropped` 是本次采集因队列满而舍弃的中间帧数，`sync.host_dropped` 只统计整组淘汰。应用自身的队列和 ROS 2 订阅缺失需分别检查。
+
+| 字段 | 说明 |
+|---|---|
+| `rgb_ns`、`depth.frame.timestamp_ns`、`imu.timestamp_ns` | 板端单调时钟，单位为纳秒。分别为彩色帧时刻、ToF 积分模型中心和匹配样本的时间估计 |
+| `rgb_sequence`、`depth.frame.sequence`、`imu.sequence` | 同组的原始序号。按采集代次、`imu_epoch` 和样本号关联六轴数据 |
+| `span_ns`、`bound_ns` | 三个时间中的最大值减最小值，以及计入 IMU 时间估计区间后的上界 |
+| `rejected`、`host_dropped` | 本次采集中未锁定或未通过检查的组数、主机队列淘汰的组数。启动时前一项会增加 |
+
+相机先对齐 RGB 和 ToF 的采集相位，再从完整六轴数据中选择真实样本。连续 15 组通过检查后才输出，RGB 与所选 IMU 的时间差小于 1 毫秒，三路时间上界小于 5 毫秒。失锁后重新检查，不用上一组图像补齐。时间上界依据帧时刻和拟合模型计算，不能用于推断每个像素的实际曝光误差。普通采集的帧率和回调次序不变。
+
+独立 IMU 输出频率取 1 至 1000 的整数，单位为 Hz。设为 0 时交付完整批次，包含时间拟合预热期间的样本。限频只影响独立回调，保留原始序号，每批条数可能不同，空批不回调。序号跳过不等同于丢样，缺口以中断标志和计数为准。`pair->imu` 可能未出现在限频后的独立回调中。匹配时和批次解码时采用的拟合窗口可能不同，同一条记录的估计时间可有微小差异。
+
 ### 数据与时钟
 
-- IMU 和图像共用采集会话，独立传输。IMU 开启后仍可同时读取板端点云。使用标准相机时序，不提供逐帧匹配、绝对姿态或曝光同步保证。
-- 按 `count` 消费一批内的全部样本。当前服务每批 24 个，约每秒 1,720 个样本。将 `samples` 和 `capture_generation_utf8` 在回调返回前复制出来。将采集代次、`session_epoch`、`imu_epoch` 和 `sequence` 一起用于去重。切档、重连或重启后重建积分状态。
+- 使用 `CXWL_MOTION_IMU` 时，IMU 和图像共用采集会话，独立传输。IMU 开启后仍可同时读取板端点云。此模式不提供逐帧匹配、绝对姿态或曝光同步保证。
+- 按 `count` 消费一批内的全部样本。当前服务的原始批次每批 24 个，约每秒 1,710 个样本。将 `samples` 和 `capture_generation_utf8` 在回调返回前复制出来。将采集代次、`session_epoch`、`imu_epoch` 和 `sequence` 一起用于去重。切档、重连或重启后重建积分状态。
 - 坐标按芯片自身 XYZ 轴排列。角速度输出 rad/s，比力输出 m/s²。原始整数乘能力结构中的系数即可复原换算。未应用零偏、温漂、重力补偿或相机外参。静止时比力通常包含重力响应。
 - `tick24` 是会回绕的芯片计数。`timestamp_ns` 是按板端单调时钟拟合的估计。`TIME_VALID` 置位时才使用它。`INTERVAL_VALID` 置位时才读取 `earliest_ns` 和 `latest_ns`。时间无效时仍可使用六轴原始值。前 46 批用于预热，还需后一批检查相邻样本。`fifo_done_ns` 是读完 FIFO 的时刻。不同流的时间字段不能直接相减来认定物理同步。
+
+### 按时间选取样本
+
+`CxwlDepth_GetMotionStatus` 的 `measured_hz` 是估计采样率。`CxwlDepth_SetMotionOptions` 可开关 IMU 和设置队列长度，不能修改传感器采样率。若应用只需部分样本，可在回调内用 `DepthSdk.h` 中的 `CxwlDepth_SelectImuSample` 选取。每路、每个使用方各保留一份状态，首次使用或更换相机时清零。
+
+```c
+/* rate 是保存在用户数据中的 CxwlDepthImuRateLimiter，初值为 {0}。 */
+for (uint32_t i = 0; i < batch->count; ++i) {
+    if (CxwlDepth_SelectImuSample(&rate, batch, i, 1000) == 1) {
+        last = batch->samples[i];  /* 回调返回前复制 */
+    }
+}
+```
+
+从 0 开始依次传入批内所有下标。返回 1 表示选中，0 表示跳过，-1 表示参数错误。C++ 可在回调外创建 `cxwl::ImuRateLimiter rate{1000}`，在回调内用 `rate.accept(*batch, i)` 判断。两份示例均保留原始样本计数。
+
+目标平均频率取 1 至 1000 的整数，单位为 Hz。选样函数传 0 时保留所有时间有效的样本。从首个有效样本开始，按板端时间等分每秒，每段选首个有效样本。设为 1000 时每段 1 毫秒，设为 500 时每段 2 毫秒。相邻两次输出可能跨过分段边界，间隔可以短于一段。没有有效样本时该段留空。使用首尾样本的时间差和样本数计算平均频率。请勿对已限频的批次再次限频。
+
+换代、出现缺口或时钟重置后重新计时。选样不做插值或低通滤波。需要连续积分或与图像匹配时，先处理完整的时间有效样本，再限制对外输出频率。
 
 ### 队列和故障
 
@@ -2274,7 +2416,7 @@ Windows 的运行目录为 `SDK/bin`，Linux 为 `SDK/lib`。保留目录内的�
 将工作目录切换到解压目录。在 Windows PowerShell 使用 `python`，在 Linux 使用 `python3`。建议在独立的 Python 环境中安装。已安装 NumPy 时，安装命令加 `--no-index` 即可离线安装随包的 wheel。
 
 ```bash
-python -m pip install ./Example/python/cxwl_depth-3.3.0-py3-none-any.whl
+python -m pip install ./Example/python/cxwl_depth-3.4.0-py3-none-any.whl
 python Example/python/capture.py --id ID --depth-type z --ply cloud.ply
 ```
 
@@ -2324,6 +2466,26 @@ python Example/python/imu.py --id ID
 
 最后一条命令使用 IMU 适配版。自有程序在 `Camera` 中指定 `imu=True`。`ImuBatch.samples` 为结构化数组，可读取 `gyro_rad_s`、`specific_force_m_s2`、`sequence` 和 `flags`。仅在 `flags & TIME_VALID` 非零时使用 `timestamp_ns`。若 `discontinuity` 非零、代次变化或队列有丢弃，重新建立连续积分状态。
 
+按样本时间选取数据时可运行 `python Example/python/imu.py --id ID --imu-max-hz 1000`。从 `cxwl_depth` 导入 `ImuRateLimiter`，在读取循环前创建 `rate = ImuRateLimiter(1000)`，每收到一个 `ImuBatch`，用 `rate.select(batch)` 取得选中的样本数组。原数组保持不变。
+
+使用支持三路同步的 IMU 相机时，运行 `python Example/python/imu.py --id ID --sync`。同步时彩色图默认 15 Hz。需要 30 Hz 彩色图时加 `--rgb-hz 30`，深度仍约为 15 Hz。自有程序可按以下方式区分配对帧和中间彩色帧。
+
+```python
+from cxwl_depth import Camera, ColorFrame
+
+with Camera(device_id="ID", synchronized=True, rgb_hz=30, imu_max_hz=1000) as camera:
+    while True:
+        frame = camera.read(500)
+        if not isinstance(frame, ColorFrame):
+            continue
+        if frame.has_synced_tof:
+            print(frame.sequence, frame.sync["tof_sequence"])
+        else:
+            print(frame.sequence, "没有配对深度")
+```
+
+在 `DepthFrame.sync` 读取 `rgb_sequence`、`imu_sequence`、`gyro_rad_s`、`specific_force_m_s2`、`span_ns` 和 `bound_ns`。同组 `ColorFrame.sync` 具有相同字段，普通帧和中间彩色帧返回 `None`。配对标记表示相机已完成匹配。应用分别读取两帧时，按会话、采集代次和两路序号核对。队列淘汰后不要直接取最近收到的彩色帧。只开启 `imu=True` 仍交付独立原始批次。
+
 ### ROS 2 节点
 
 Windows x64 使用 ROS 2 Jazzy 和 VS 2022 x64 开发环境。Ubuntu 22.04 x86-64 和 ARM64 使用 ROS 2 Humble。准备 `rclcpp`、`sensor_msgs`、`std_msgs`、`rcl_interfaces`、`launch_ros` 与 `ament_cmake`。下列命令在包根目录执行，使用独立的构建目录。
@@ -2367,9 +2529,25 @@ ros2 launch cxwl_depth_camera camera.launch.py device_id:=ID depth_output:=both
 | `mode` | 1、2 为 48×32，3、4 为 8×8，5、6 为 16×16。每组前者普通，后者高精度 |
 | `depth_output` | `z` 只发布光轴深度图，`radial` 只发布径向距离图，`both` 同时发布。默认 `z` |
 | `publish_color`、`publish_points` | 在参数文件中分别设置彩色图、点云，默认均开启 |
-| `color_max_fps` | 彩色图、彩色相机信息和时间话题的发布帧率上限，单位为帧/秒。默认不限速，开启 IMU 时默认 5。设为 `0` 取消上限。相机采集档位不变 |
+| `color_max_fps` | 彩色图、彩色相机信息和时间话题的发布帧率上限，单位为帧/秒。仅开启独立 IMU 时默认 5，双流或三路同步默认不限速。`imu.yaml` 明确指定 5。设为 `0` 取消上限 |
 | `enable_imu` | 默认关闭。IMU 适配版可用 `enable_imu:=true` 或指定 `params_file:=配置文件绝对路径` 选用 `config/imu.yaml` |
+| `synchronized` | 默认关闭。设为 `true` 时请求板端三路同步，同时开启 IMU。需配套服务支持，否则启动失败 |
+| `rgb_hz` | 三路同步的彩色采集目标帧率。默认 15，可选 30。深度均约 15 Hz。普通采集保持原设置 |
+| `imu_max_hz` | `imu/data_raw` 的目标平均频率，默认 500 Hz，取 1 至 1000 的整数。设为 0 发布全部时间有效的样本。传感器采样率、组内匹配和 `imu/timing` 批次频率不变 |
 | `namespace`、`duration_s` | 默认命名空间为 `camera`。默认持续采集。设为 1 至 86400 的整数时，双流就绪后按指定秒数采集 |
+
+以下两条命令分别开启独立 IMU 和三路同步。任选一条运行。第一条每 1 毫秒选取首个时间有效的原始样本。第二条使用默认的 500 Hz，每 2 毫秒选取一次。空段不补点，同一批中的样本可能连续发布。
+
+```bash
+ros2 launch cxwl_depth_camera camera.launch.py device_id:=ID enable_imu:=true imu_max_hz:=1000
+ros2 launch cxwl_depth_camera camera.launch.py device_id:=ID synchronized:=true
+```
+
+需要同时订阅同步组和中间彩色帧时，设置彩色采集目标帧率为 30 Hz，并取消彩色发布限频。
+
+```bash
+ros2 launch cxwl_depth_camera camera.launch.py device_id:=ID synchronized:=true rgb_hz:=30 color_max_fps:=0
+```
 
 节点使用相对话题名。下表省略默认的 `/camera/` 前缀。每台相机使用独立的节点进程和命名空间。多台相机使用不同坐标系名称，在参数文件中分别填写 `tof_frame`、`color_frame`、`imu_frame`。
 
@@ -2382,16 +2560,28 @@ ros2 launch cxwl_depth_camera camera.launch.py device_id:=ID depth_output:=both
 | `color/image_raw` | `Image` | `rgb8`，使用彩色相机坐标系 |
 | `depth/camera_info`、`color/camera_info` | `CameraInfo` | 与相应图像共用时间戳及坐标系。未提供匹配光学模型时 K 的首项为 0 |
 | `imu/data_raw` | `Imu` | 芯片轴向的角速度和比力。只发送时间有效的样本，姿态协方差首项为 -1 |
+| `sync/imu` | `Imu` | 每个同步组匹配的原始六轴测量。独立于 `imu_max_hz` |
+| `sync/timing` | `UInt64MultiArray` | 每组的源时间、原始序号、同步质量及缺口计数 |
 
 同一 ToF 帧的图像、质量图与点云使用相同的消息头。没有同帧 XYZ 时跳过 Z 和点云。点云直接取自板端。节点不填入估算内参，不发布未标定的相机与 IMU 外参。查看点云时将 RViz 的固定坐标系设为 `tof_optical_frame`。
 
-图像消息头用主机接收时刻的 ROS 时间。IMU 以首批 FIFO 读完时刻及主机接收时间建立偏移，保留有效样本的板端时间间隔。重连、代次变化或缺口后重新建立偏移。该时间关系不表示硬件同步。
+普通采集的图像消息头用主机接收时刻的 ROS 时间。IMU 以首批 FIFO 读完时刻及主机接收时间建立偏移，保留有效样本的板端时间间隔。重连、代次变化或缺口后重新建立偏移。
 
-`tof/timing` 和 `color/timing` 使用 `UInt64MultiArray`，按顺序给出 ROS 时间、会话代次、帧号、源时间、时钟域和档位。`imu/timing` 给出 ROS 接收时间、会话代次、IMU 代次、首样本号、FIFO 读完时间、批内样本数、发布数、缺口标记和已知缺失数。时间单位为纳秒。
+三路同步时，同组彩色、深度、点云和 `sync/imu` 共用由 ToF 积分中心换算的 ROS 时间戳。按此时间戳取齐整组。消息分话题传输，接收端可能缺少其中一项。`sync/timing` 依次给出 ROS 时间、会话代次、ToF 序号与时间、彩色序号与时间、IMU 代次、IMU 序号与时间、三路时间跨度、时间上界、告警、未锁定或拒绝的累计组数、主机淘汰的累计组数。时间单位为纳秒。原始时间保留各自的差值。
+
+`tof/timing` 和 `color/timing` 使用 `UInt64MultiArray`，按顺序给出 ROS 时间、会话代次、帧号、源时间、时钟域和档位。仅在三路同步且 `rgb_hz:=30` 时，`color/timing` 增加第七项 `data[6]`。非零值为配对的 ToF 序号，0 表示中间彩色帧。中间帧使用自身采集时刻换算出的 ROS 时间戳，不产生深度、点云或 `sync/imu`。普通采集和 15 Hz 同步保留六项。
+
+`imu/timing` 给出 ROS 接收时间、会话代次、IMU 代次、首样本号、FIFO 读完时间、批内样本数、发布数、缺口标记和已知缺失数。时间单位为纳秒。
 
 #### 订阅、录制与回放
 
 话题使用传感器数据 QoS，订阅端选择 Best Effort 和 Volatile。IMU 按批接收并逐样本发布，订阅高频数据时可从 Keep Last、深度 512 开始，再按处理耗时调整。应用应同时检查时间、代次和丢样情况。原始批次与时间有效位可通过 SDK 的 IMU 接口读取。
+
+检查高频 IMU 时，在同一采集代次内按以下顺序核对。数组下标从 0 开始。
+
+1. 先检查 `imu/timing`。上一批的首样本号 `data[3]` 加上批内样本数 `data[5]` 应等于下一批的首样本号。同时检查缺口标记 `data[7]` 和已知缺失数 `data[8]`。时间话题本身有缺口时，不能按收到的批次还原完整发布量。
+2. 批次连续时，累计 `data[6]` 得到已发布样本数。停采后先处理完队列中剩余的消息，再与同一时段收到的 `imu/data_raw` 条数比较。限频后，发布数可以小于原始样本数。
+3. 若少收消息，可另开进程仅订阅 `imu/data_raw` 和 `imu/timing`，与同时处理彩色图和点云的进程比较。高频回调中先保存时间和数据，图像转换、显示和写盘放到其他线程或进程。
 
 在另一个已加载相同 ROS 2 和工程环境的终端中执行下列命令。录制示例需在 `depth_output:=both` 下运行。按 Ctrl+C 结束录制，再停止相机节点，最后执行回放命令。使用 RViz 时加载 `rviz/camera.rviz`。
 
@@ -2407,6 +2597,10 @@ ros2 bag play depth_run
 
 在 Ubuntu 22.04、ROS 2 Humble 和 Fast DDS 环境中，同机订阅大幅面彩色图或高频 IMU 数据时，可选用随包的共享内存配置。基础版和 IMU 适配版均提供该配置。跨主机通信时请保留原网络配置。
 
+在虚拟机内同时发布 2304×1296 彩色图、点云和高频 IMU 时，先用 `synchronized:=true color_max_fps:=5` 检查主机负载和订阅端缺口。彩色图限频后，只有部分组带彩色话题，深度及 `sync/imu` 仍逐组发布。确需每组取齐时改用 `color_max_fps:=0`，核对各话题时间戳以及 `sync/timing` 最后一项。主机持续处理不及时可能导致整组淘汰或采集中断。只增加 IMU 订阅队列不能解决图像处理超时。
+
+三路同步时，节点在图像回调内复制彩色像素，由独立线程发布 `color/image_raw`。队列最多等待 6 幅图。积压时丢弃最早的待发彩色图并输出警告。各话题到达次序可能改变。订阅端按相同时间戳取齐一组，同时检查 `color/timing` 和实际图像数。彩色话题的单独丢帧不计入 SDK 整组淘汰数。
+
 在两个终端分别进入包根目录，加载工程环境并执行下列命令。共享内存段设为 32 MiB，多进程运行时应预留足够的 `/dev/shm` 空间。设置只对当前终端及其子进程生效。
 
 ```bash
@@ -2416,7 +2610,27 @@ export ROS_LOCALHOST_ONLY=1
 export FASTRTPS_DEFAULT_PROFILES_FILE="$cfg/fastdds-local.xml"
 ```
 
-订阅彩色图时，在一个终端启动相机节点，在另一个终端用 `ros2 topic hz /camera/color/image_raw` 查看接收频率。开启 IMU 后，彩色图默认每秒最多发布 5 帧。如需逐帧发布，在启动命令末尾加 `color_max_fps:=0`，并检查 `imu/timing` 的缺口标记。若出现主机队列缺口，可降低彩色图发布频率或在参数文件中关闭 `publish_color`。
+同机需要连续接收全分辨率彩色图时，也可在两个终端改用以下配置。此配置只使用共享内存，每段 128 MiB。先确认 `/dev/shm` 空间足够，启动前在所有参与进程中使用同一配置。
+
+```bash
+cfg="$PWD/Example/ros2/cxwl_depth_camera/config"
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+unset ROS_LOCALHOST_ONLY
+export FASTRTPS_DEFAULT_PROFILES_FILE="$cfg/fastdds-shm-only.xml"
+export FASTDDS_DEFAULT_PROFILES_FILE="$FASTRTPS_DEFAULT_PROFILES_FILE"
+```
+
+Windows x64 使用 ROS 2 Jazzy 和 Fast DDS 时，若同机订阅大幅面彩色图有缺帧，可在发布端和订阅端分别进入包根目录，在 PowerShell 中执行下列命令。配置仅使用共享内存，每段 128 MiB。所有参与进程需能访问同一共享内存。跨主机、虚拟机之间以及共享内存空间不足时不要使用此配置。
+
+```powershell
+$env:RMW_IMPLEMENTATION = "rmw_fastrtps_cpp"
+$env:ROS_LOCALHOST_ONLY = $null
+$env:ROS_AUTOMATIC_DISCOVERY_RANGE = "SYSTEM_DEFAULT"
+$env:FASTRTPS_DEFAULT_PROFILES_FILE = (Resolve-Path "Example/ros2/cxwl_depth_camera/config/fastdds-shm-only.xml").Path
+$env:FASTDDS_DEFAULT_PROFILES_FILE = $env:FASTRTPS_DEFAULT_PROFILES_FILE
+```
+
+订阅彩色图时，在一个终端启动相机节点，在另一个终端用 `ros2 topic hz /camera/color/image_raw` 查看接收频率。独立 IMU 模式下彩色图默认每秒最多发布 5 帧。逐帧发布时，在启动命令末尾加 `color_max_fps:=0`，并检查 `imu/timing` 的缺口标记。若出现主机队列缺口，可降低彩色图发布频率或在参数文件中关闭 `publish_color`。
 
 IMU 适配版另提供录制参数。录制 IMU 时，先在录制端执行下列命令。示例使用默认命名空间 `/camera`，修改命名空间时同步修改 `imu-record.yaml` 中的话题名。
 
@@ -2440,10 +2654,10 @@ ros2 bag info imu_run
 ros2 bag play imu_run
 ```
 
-`imu/timing` 每批发布一条，`imu/data_raw` 每个时间有效的样本发布一条。按下列步骤核对录制结果。
+`imu/timing` 每批发布一条，`imu/data_raw` 每个选中的时间有效样本发布一条。按下列步骤核对录制结果。
 
 1. 在同一采集代次内，检查相邻批次的首样本号是否连续，查看缺口标记和已知缺失数。
-2. 数组下标从 0 开始。将各批 `data[6]` 的发布数相加，与 `imu/data_raw` 的录制条数比较。`data[5]` 是原始样本数，包含时间尚未有效的样本。
+2. 数组下标从 0 开始。将各批 `data[6]` 的发布数相加，与 `imu/data_raw` 的录制条数比较。`data[5]` 是原始样本数，包含时间尚未有效的样本和按上限跳过的样本。不能将两列的差值计为丢样。
 3. 批次消息本身有缺失时，不宜用两者的差值推算板端丢样数。队列可缓冲短时积压，仍需核对接收端的持续处理能力。
 
 ### C# 采集
@@ -2475,6 +2689,10 @@ if (camera.Read(30000) is DepthFrame frame)
 `Read` 超时返回 `null`，会话报错时抛出 `InvalidOperationException`。事件队列默认最多 16 项，`DroppedEvents` 表示已丢弃的事件数。用 `camera.Device.Supports(3)` 检查档位，再调用 `camera.SetMode(3)` 切到 8×8 普通档。切档等待停采回执，超时后应释放相机再重新打开。
 
 按整机序列号打开时，将第二个参数改为整机序列号并指定 `bySerial: true`。启用 `imu: true` 后，`Read` 还会返回 `ImuBatch`。遍历 `Samples` 读取 `AngularVelocity` 和 `SpecificForce`，仅在 `TimeValid` 为真时使用 `TimestampNs`。
+
+示例可加 `--imu --imu-max-hz 1000`。自有程序在读取循环前创建 `var rate = new ImuRateLimiter(1000);`，每批调用 `rate.Select(batch)` 取得选中的样本数组。与 Python 示例相同，选样函数取 1 至 1000 的整数，传 0 时保留全部时间有效的样本。更换相机时重新创建选样对象。
+
+需要三路匹配时加 `--sync`，彩色默认 15 Hz。需要 30 Hz 时再加 `--rgb-hz 30`，或调用 `new Camera(runtime, id, synchronized: true, imuMaxHz: 1000, rgbHz: 30)`。用 `ColorFrame.HasSyncedTof` 判断是否配对，`SyncedTofSequence` 给出配对深度序号，无配对时为 `null`。完整匹配信息见 `frame.Info.MetadataJson` 的 `sync` 对象。Python 与 C# 同步模式的独立 IMU 输出默认 1000 Hz。传 0 接收完整原始批次，预热期间需检查时间有效位。组内 IMU 始终从全量数据中选取。
 
 ## 用内参和外参将 ToF 深度配准到彩色图
 
@@ -2553,7 +2771,7 @@ RGB 和 ToF 分别采集。示例在同一设备和采集代次中，选择主�
 | 项目 | 内容 |
 |---|---|
 | 产品 | RGBD 深度相机 |
-| SDK | 3.3.0（ABI v3） |
+| SDK | 3.4.0（ABI v3） |
 | 相机服务 | RV1103 固定地址完整镜像预装 `1.0.0-preview.3-usb-direct`。 |
 
 
@@ -2577,8 +2795,8 @@ RGB 和 ToF 分别采集。示例在同一设备和采集代次中，选择主�
 
 | 主机与接口 | 相机与验证范围 |
 |---|---|
-| Windows x64，SDK 3.3.0，ABI v3 | RV1103 通过 CX2 USB 直连。SDK 提供六个采集档位，Viewer 提供两个 48×32 档位。 |
-| Linux x86-64 与 Linux ARM64，SDK 3.3.0，ABI v3 | 使用相同的 CX2 协议和六档 C/C++ 接口。查阅对应架构的离线与单机实测回执。 |
+| Windows x64，SDK 3.4.0，ABI v3 | RV1103 通过 CX2 USB 直连。SDK 提供六个采集档位，Viewer 提供两个 48×32 档位。 |
+| Linux x86-64 与 Linux ARM64，SDK 3.4.0，ABI v3 | 使用相同的 CX2 协议和六档 C/C++ 接口。查阅对应架构的离线与单机实测回执。 |
 
 实机验收使用一台相机，比较导出 PLY 与相机传回的同帧 XYZ，并检查有效深度、视频和会话释放。表中的标称测距指标来自传感器数据手册。
 

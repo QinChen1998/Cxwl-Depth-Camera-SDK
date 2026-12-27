@@ -92,14 +92,17 @@ RvSessionController::RvSessionController(QObject *parent, const QString &deviceS
             } else if(result.capture->identity.product["certificate_sha256"]!=m_device.attachedProduct["certificate_sha256"]) {
                 throw std::runtime_error("Product identity changed during capture start");
             }
-            m_service->depth=std::make_unique<DeviceService::MediaPipe>(*result.capture,false);
-            m_service->rgb=std::make_unique<DeviceService::MediaPipe>(*result.capture,true);
-            m_service->depthPort=m_service->depth->listenPort();m_service->rgbPort=m_service->rgb->listenPort();
-            if(!m_service->depthPort || !m_service->rgbPort)throw std::runtime_error("Cannot open the media channels");
+            if(!motion().synchronized()) {
+                m_service->depth=std::make_unique<DeviceService::MediaPipe>(*result.capture,false);
+                m_service->rgb=std::make_unique<DeviceService::MediaPipe>(*result.capture,true);
+                m_service->depthPort=m_service->depth->listenPort();m_service->rgbPort=m_service->rgb->listenPort();
+                if(!m_service->depthPort || !m_service->rgbPort)throw std::runtime_error("Cannot open the media channels");
+            }
             m_dtofReceipt=result.capture->receipt;
             m_captureOwner={{"owner_boot",result.capture->identity.boot},{"owner_generation",m_dtofToken}};
             RuntimeDiscovery::depthSettings().setValue("rvDevices/lastConnected/"+m_device.fingerprint(),QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
-            m_controlPending=false;m_waitingForSelectedFrame=true;m_switchFrameTimeout.start();
+            m_controlPending=false;m_waitingForSelectedFrame=true;
+            m_switchFrameTimeout.start(motion().synchronized()?25000:15000);
             m_service->heartbeat.start();updateState();beginConnection();
         } catch(const std::exception &e){failPreviewControl(QString::fromUtf8(e.what()));}
     });
@@ -503,6 +506,10 @@ void RvSessionController::beginConnection()
     stopReceivers();
     const quint64 epoch = m_presentationEpoch;
     if(m_service->capture)motion().begin(*m_service->capture,epoch);
+    if(motion().synchronized()) {
+        setState(tr("Connecting"),tr("Waiting for CXWL Depth Camera candidate output"));
+        return;
+    }
     const auto stillConnecting = [this, epoch] {
         return !m_userStopped && !m_controlPending && epoch == m_presentationEpoch;
     };
@@ -718,6 +725,14 @@ QString RvSessionController::serviceVideoUrl() const {
     return QStringLiteral("rtsp://127.0.0.1:%1/live/0").arg(m_service->rgbPort);
 }
 RvImu::Stream &RvSessionController::motion() { return m_service->motion; }
+void RvSessionController::synchronizedReady() {
+    if(!m_waitingForSelectedFrame)return;
+    m_waitingForSelectedFrame=false;
+    m_switchFrameTimeout.stop();
+    m_hdVideoSeen=true;
+    finishImagingSwitch();
+    updateState();
+}
 
 const CxwlDepthDeviceCapabilities *RvSessionController::captureCapabilities() const
 {
@@ -729,6 +744,7 @@ const CxwlDepthDeviceCapabilities *RvSessionController::captureCapabilities() co
 void RvSessionController::launchServiceCapture(const QString &expectedBoot) {
     motion().prepare();
     const bool imu=motion().enabled();
+    const int syncRgbHz=motion().syncRgbHz();
     const auto store=m_deviceStorePath;
     auto old=std::move(m_service->capture);
     m_service->heartbeat.stop();m_service->depth.reset();m_service->rgb.reset();
@@ -740,7 +756,7 @@ void RvSessionController::launchServiceCapture(const QString &expectedBoot) {
         ServiceState::Result result;
         try {
             if(old)DeviceService::stop(*old);
-            result.capture=std::make_shared<DeviceService::Capture>(DeviceService::start(device,mode,generation,expectedBoot,imu,store));
+            result.capture=std::make_shared<DeviceService::Capture>(DeviceService::start(device,mode,generation,expectedBoot,imu,store,syncRgbHz));
         } catch(const DeviceService::ReleaseError &e) {
             result.stopFailed=true;
             result.error=QString::fromUtf8(e.what());

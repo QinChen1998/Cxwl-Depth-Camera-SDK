@@ -446,6 +446,8 @@ Identity inspectEndpoint(const Endpoint &e) {
         product["capabilities"]=DeviceProfiles::snapshot(capabilities);
     }
     // A missing or malformed state cannot prove release after a failed STOP.
-    return {channel.endpoint,channel.instance,channel.boot,body["epoch"].toString(),body["active"].toBool(true),modes,product,capabilities};
+    return {channel.endpoint,channel.instance,channel.boot,body["epoch"].toString(),body["active"].toBool(true),modes,product,capabilities,
+            body["sync_protocol"].toInt()==1 && capabilities.imu_count!=0,
+            body["sync_rgb_hz"].toArray().contains(30)};
 }
 } // namespace DeviceService

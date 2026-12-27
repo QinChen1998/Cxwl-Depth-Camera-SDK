@@ -30,7 +30,7 @@ public:
   catch (const std::exception &error) { return QString::fromUtf8(error.what()); }
  }
  static qint64 nowNs(){return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
-private:
+ // Also used by the timestamped H.265 reader. Keep one version check.
  struct Api {
   static QString library(const char *name) { return QDir(RuntimeDiscovery::runtimeDirectory()).filePath(QString::fromLatin1(name)); }
 #ifdef Q_OS_WIN
@@ -68,6 +68,7 @@ private:
     throw std::runtime_error("FFmpeg library/header version mismatch");
   }
  };
+private:
  QString url;mutable QMutex mutex;Snapshot latest;std::atomic<qint64> deadline{0};
  static void require(bool good,const char *why){if(!good)throw std::runtime_error(why);}
  void run() override {

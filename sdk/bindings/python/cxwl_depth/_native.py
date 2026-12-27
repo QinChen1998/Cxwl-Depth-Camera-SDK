@@ -28,6 +28,10 @@ class Streams(c.Structure):
                 ("motion_profile", U32), ("queue_batches", U32)]
 
 
+class SyncStreams(c.Structure):
+    _fields_ = [("streams", Streams), ("imu_max_hz", U32)]
+
+
 class Status(c.Structure):
     _fields_ = [(key, U32) for key in (
         "size", "state", "error_category", "mode", "connection_stage", "busy",
@@ -97,7 +101,7 @@ def encode(value):
 
 def layout():
     for struct, size in ((Options, 24), (Image, 32), (Frame, 104), (FrameEx, 176),
-                         (Batch, 64), (Capabilities, 36), (Streams, 20), (Status, 320)):
+                         (Batch, 64), (Capabilities, 36), (Streams, 20), (SyncStreams, 24), (Status, 320)):
         if c.sizeof(struct) != size:
             raise SdkError(f"ABI v3 layout mismatch: {struct.__name__}")
     if sys.byteorder != "little" or c.sizeof(Ptr) != 8:

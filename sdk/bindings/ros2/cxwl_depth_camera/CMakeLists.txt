@@ -13,7 +13,9 @@ target_compile_features(camera_node PRIVATE cxx_std_17)
 target_link_libraries(camera_node CXWL::DepthSdk)
 ament_target_dependencies(camera_node rclcpp rcl_interfaces std_msgs sensor_msgs)
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/SampleJson.h")
-  target_include_directories(camera_node PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../../examples")
+  # Build from the source tree with its matching header-only helpers.
+  target_include_directories(camera_node BEFORE PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../.." "${CMAKE_CURRENT_SOURCE_DIR}/../../../examples")
 endif()
 if(MSVC)
   target_compile_definitions(camera_node PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

@@ -14,7 +14,79 @@ static_assert(!std::is_move_constructible_v<cxwl::Session> && !std::is_move_assi
 #include <iostream>
 #include <filesystem>
 #include <utility>
+static void check_imu_rate() {
+    static_assert(sizeof(CxwlDepthStreamOptions)==20 && sizeof(CxwlDepthSyncOptions)==24);
+    static_assert(offsetof(CxwlDepthSyncFrame,depth)==0 && offsetof(CxwlDepthSyncOptions,streams)==0);
+    CxwlDepthSyncFrame pair{};
+    pair.depth.frame.stream=CXWL_DEPTH_STREAM_DEPTH;
+    pair.depth.size=sizeof(CxwlDepthFrameEx);
+    assert(!CxwlDepth_SynchronizedFrame(&pair.depth));
+    pair.depth.size=sizeof(pair);
+    assert(CxwlDepth_SynchronizedFrame(&pair.depth)==&pair);
+    pair.depth.frame.stream=CXWL_DEPTH_STREAM_VIDEO;
+    assert(!CxwlDepth_SynchronizedFrame(&pair.depth) && !CxwlDepth_SynchronizedFrame(nullptr));
+    CxwlDepthSyncColor color{};
+    color.color.frame.stream=CXWL_DEPTH_STREAM_VIDEO;
+    color.color.size=sizeof(CxwlDepthFrameEx);
+    assert(!CxwlDepth_SynchronizedColor(&color.color) && !CxwlDepth_SynchronizedColor(nullptr));
+    color.color.size=sizeof(color);color.tof_sequence=72;
+    assert(CxwlDepth_SynchronizedColor(&color.color)->tof_sequence==72);
+    assert(!CxwlDepth_SynchronizedFrame(&color.color));
+    color.color.frame.stream=CXWL_DEPTH_STREAM_DEPTH;
+    assert(!CxwlDepth_SynchronizedColor(&color.color));
+    for(unsigned hz : {0u,14u,16u,29u,31u})
+        assert(CxwlDepth_ConfigureSynchronizedRgb(nullptr,1,hz,1000,0)==CXWL_DEPTH_INVALID_ARGUMENT);
+    for (unsigned hz : {1u,333u,500u,1000u}) {
+        cxwl::ImuRateLimiter bins(hz);
+        CxwlDepthImuSample s{};
+        s.flags=CXWL_IMU_TIME_VALID;
+        CxwlDepthImuBatch input{};
+        input.size=sizeof(input);input.samples=&s;input.count=1;
+        unsigned n=0;
+        for (uint64_t i=0;i<3426;++i) {
+            s.timestamp_ns=UINT64_MAX-2000000000ULL+i*1000000000ULL/1713;
+            if (bins.accept(input,0)) ++n;
+        }
+        assert(n==2*hz);
+    }
+    CxwlDepthImuSample data[4]{};
+    CxwlDepthImuBatch b{};
+    b.size=sizeof(b); b.samples=data; b.count=4;
+    for (auto &s:data) s.flags=CXWL_IMU_TIME_VALID;
+    data[0].flags=0;
+    data[1].timestamp_ns=100;
+    data[2].timestamp_ns=1000099;
+    data[3].timestamp_ns=1000100;
+    cxwl::ImuRateLimiter rate(1000), full;
+    assert(!rate.accept(b,0) && !full.accept(b,0));
+    assert(rate.accept(b,1) && full.accept(b,1));
+    assert(!rate.accept(b,2) && full.accept(b,2));
+    assert(rate.accept(b,3));
+    // Carry the last accepted timestamp over a batch boundary, not over a gap.
+    data[0].flags=CXWL_IMU_TIME_VALID;
+    data[0].timestamp_ns=1500000;
+    assert(!rate.accept(b,0));
+    ++b.session_epoch;
+    assert(rate.accept(b,0));
+    ++b.imu_epoch;
+    assert(rate.accept(b,0));
+    b.discontinuity=CXWL_IMU_HOST_GAP;
+    assert(rate.accept(b,0) && !rate.accept(b,1));
+    b.discontinuity=0; b.known_missing_before=24;
+    assert(rate.accept(b,0));
+    data[1].flags=CXWL_IMU_CLOCK_RESET;
+    assert(!rate.accept(b,1) && rate.accept(b,2));
+    rate.reset();
+    assert(rate.accept(b,2));
+    CxwlDepthImuRateLimiter c{};
+    assert(CxwlDepth_SelectImuSample(&c,&b,b.count,500)==-1);
+    assert(CxwlDepth_SelectImuSample(&c,&b,0,1001)==-1);
+    assert(CxwlDepth_SelectImuSample(nullptr,&b,0,0)==-1);
+    try { (void)cxwl::ImuRateLimiter(-1); assert(false); } catch(const std::invalid_argument &) {}
+    try { (void)cxwl::ImuRateLimiter(1001); assert(false); } catch(const std::invalid_argument &) {}
+}
 int main(int argc, char **argv) {
+    check_imu_rate();
     assert(cxwl::version().abi_version == CXWL_DEPTH_ABI_VERSION);
     assert(cxwl::capabilities().max_sessions == 1);
     unsigned char source[16] = {1,2,3,4,99,99,99,99,5,6,7,8,99,99,99,99};
