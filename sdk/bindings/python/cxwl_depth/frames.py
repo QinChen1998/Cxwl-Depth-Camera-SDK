@@ -1,5 +1,6 @@
 """Owned NumPy snapshots. All distances are in metres, with zero for missing values."""
 import ctypes as c
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -20,10 +21,20 @@ class Frame:
     mode: int
     metadata_json: str
 
+    @property
+    def sync(self) -> Optional[dict]:
+        """Board-time match for this pair, including the full-rate IMU measurement."""
+        return json.loads(self.metadata_json or "{}").get("sync")
+
 
 @dataclass(frozen=True)
 class ColorFrame(Frame):
     rgb: np.ndarray
+
+    @property
+    def has_synced_tof(self) -> bool:
+        """True only for an RGB frame with a board-matched ToF frame."""
+        return self.sync is not None
 
 
 @dataclass(frozen=True)
@@ -69,6 +80,7 @@ class DepthFrame(Frame):
 
 
 TIME_VALID, INTERVAL_VALID = 1, 2
+_CLOCK_RESET = 32
 IMU_DTYPE = np.dtype([
     ("sequence", "<u8"), ("timestamp_ns", "<u8"), ("earliest_ns", "<u8"), ("latest_ns", "<u8"),
     ("tick24", "<u4"), ("flags", "<u4"), ("gyro_raw", "<i2", 3), ("accel_raw", "<i2", 3),
@@ -88,6 +100,42 @@ class ImuBatch:
     known_missing_before: int
     fifo_done_ns: int
     samples: np.ndarray
+
+
+class ImuRateLimiter:
+    """Select timed, unmodified samples by sensor time. Use one instance per stream."""
+
+    def __init__(self, max_hz: int = 0):
+        if type(max_hz) is not int or not 0 <= max_hz <= 1000:
+            raise ValueError("IMU maximum rate must be an integer from 0 to 1000 Hz")
+        self._hz = max_hz
+        self.reset()
+
+    def reset(self):
+        self._key = self._last_ns = None
+
+    def select(self, batch: ImuBatch) -> np.ndarray:
+        """Return a copy. Zero selects all time-valid samples, including after a gap."""
+        key = (batch.session_epoch, batch.capture_generation, batch.imu_epoch)
+        if key != self._key or batch.discontinuity or batch.known_missing_before:
+            self._last_ns = None
+            self._key = key
+        flags = batch.samples["flags"]
+        if not self._hz:
+            return batch.samples[(flags & TIME_VALID) != 0]
+        keep = []
+        for i, (flag, ns) in enumerate(zip(flags, batch.samples["timestamp_ns"])):
+            if int(flag) & _CLOCK_RESET:
+                self._last_ns = None
+            if not int(flag) & TIME_VALID:
+                continue
+            if self._last_ns is None:
+                self._start = int(ns)
+            if self._last_ns is None or ((int(ns) - self._start) * self._hz // 10**9 >
+                                         (self._last_ns - self._start) * self._hz // 10**9):
+                keep.append(i)
+                self._last_ns = int(ns)
+        return batch.samples[keep]
 
 
 def _text(value):

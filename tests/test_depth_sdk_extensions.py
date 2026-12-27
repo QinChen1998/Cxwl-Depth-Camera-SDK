@@ -142,10 +142,14 @@ def run_extensions(dll_path, work):
         info[0] = c.sizeof(info)
         assert profile(session, info) == 6 and list(info) == [36] + [0] * 8
         assert streams(session, None) == 1 and streams(session, request) == 6
-        for i, value, expected in ((0, 16, 1), (1, 0, 1), (1, 7, 1), (2, 1, 6), (3, 2, 1), (4, 257, 1)):
+        for i, value, expected in ((0, 16, 1), (1, 0, 1), (1, 7, 1), (2, 1, 6), (3, 2, 6), (3, 3, 6), (3, 4, 1), (4, 257, 1)):
             invalid = (c.c_uint32 * 5)(*request)
             invalid[i] = value
             assert streams(session, invalid) == expected
+        for size, hz, expected in ((21, 500, 1), (24, 0, 6), (24, 500, 6), (24, 1000, 6), (24, 1001, 1)):
+            for motion_profile in (2, 3):
+                config = (c.c_uint32 * 6)(size, 1, 0, motion_profile, 256, hz)
+                assert streams(session, config) == expected
         assert all(set_mount(session, 0, value) == 1 for value in (-90, 45, 180, 270))
         assert all(set_mount(session, 0, value) == 6 for value in (-1, 0, 90))
         assert set_mount(session, 1, 90) == 6

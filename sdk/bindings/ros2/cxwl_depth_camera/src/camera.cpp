@@ -3,12 +3,90 @@
 #include <rclcpp/rclcpp.hpp>
 #include <rcl_interfaces/msg/parameter_descriptor.hpp>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <exception>
 #include <iostream>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 
 namespace cxwl_ros {
+// The SDK calls us on the session owner thread. A full-resolution DDS write
+// must not block IMU dispatch or heartbeats. Only owned RGB pixels leave it.
+class ColorWriter {
+    using Output = rclcpp::Publisher<Image>::SharedPtr;
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::deque<Image> queue_, spare_;
+    std::thread worker_;
+    bool closing_ = false;
+    std::exception_ptr error_;
+
+    void run(const Output &out) noexcept {
+        try {
+            std::unique_lock<std::mutex> lock(mutex_);
+            for (;;) {
+                cv_.wait(lock, [this] { return closing_ || !queue_.empty(); });
+                if (queue_.empty()) break;
+                auto msg = std::move(queue_.front());
+                queue_.pop_front();
+                lock.unlock();
+                if (rclcpp::ok()) out->publish(msg);
+                lock.lock();
+                if (spare_.size() < 2) spare_.push_back(std::move(msg));
+            }
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            error_ = std::current_exception();
+        }
+    }
+
+    void join() {
+        if (!worker_.joinable()) return;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            closing_ = true;
+        }
+        cv_.notify_one();
+        worker_.join();
+    }
+public:
+    ~ColorWriter() { join(); }
+    void finish() {
+        join();
+        if (error_) std::rethrow_exception(error_);
+    }
+    bool submit(const Output &out, const Header &h, const CxwlDepthImage &src) {
+        if (!worker_.joinable()) worker_ = std::thread([this, out] { run(out); });
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (error_) std::rethrow_exception(error_);
+        const bool dropped = queue_.size() >= 6;
+        Image msg;
+        if (dropped) {
+            msg = std::move(queue_.front());
+            queue_.pop_front();
+        } else if (!spare_.empty()) {
+            msg = std::move(spare_.back());
+            spare_.pop_back();
+        }
+        lock.unlock();
+        check_plane(src, CXWL_DEPTH_PIXEL_RGB8, 3, src.width, src.height);
+        if (msg.width != src.width || msg.height != src.height)
+            msg = image(h, src.width, src.height, "rgb8", 3);
+        msg.header = h;
+        if (msg.step == src.row_stride_bytes)
+            std::memcpy(msg.data.data(), src.data, msg.data.size());
+        else for (uint32_t y = 0; y < src.height; ++y)
+            std::memcpy(msg.data.data() + size_t(y) * msg.step, row(src, y), msg.step);
+        lock.lock();
+        queue_.push_back(std::move(msg));
+        cv_.notify_one();
+        return !dropped;
+    }
+};
+
 class Camera : public rclcpp::Node {
     template<class T> using Publisher = typename rclcpp::Publisher<T>::SharedPtr;
 
@@ -43,21 +121,64 @@ class Camera : public rclcpp::Node {
         }
     }
 
+    void publish_color(const CxwlDepthFrame &f, const rclcpp::Time &stamp, uint64_t tof_sequence = 0) {
+        if (!rgb_ || !color_rate_.accept(std::chrono::steady_clock::now())) return;
+        auto h = header(color_frame_, stamp);
+        if (rgb_->get_subscription_count()) {
+            if (!synchronized_)
+                rgb_->publish(copy_image(h, f.image, CXWL_DEPTH_PIXEL_RGB8, "rgb8", 3));
+            else if (!color_writer_.submit(rgb_, h, f.image))
+                RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 3000,
+                                     "Color output queue full. Lower color_max_fps");
+        }
+        color_info_->publish(camera_info(h, f.image));
+        auto info = timing(h, f);
+        // Keep the six existing fields for independent and 1:1 captures.
+        if (synchronized_ && rgb_hz_ == 30) info.data.push_back(tof_sequence);
+        color_time_->publish(info);
+    }
+
     void publish_frame(const CxwlDepthFrameEx &packet) {
         const auto &f = packet.frame;
         const auto &src = f.image;
         if (f.stream == CXWL_DEPTH_STREAM_VIDEO) {
-            if (!rgb_ || !color_rate_.accept(std::chrono::steady_clock::now())) return;
-            auto h = header(color_frame_, now());
-            if (rgb_->get_subscription_count())
-                rgb_->publish(copy_image(h, src, CXWL_DEPTH_PIXEL_RGB8, "rgb8", 3));
-            color_info_->publish(camera_info(h, src));
-            color_time_->publish(timing(h, f));
+            if (!synchronized_) publish_color(f, now());
+            else if (rgb_hz_ == 30 && !CxwlDepth_SynchronizedColor(&packet) && imu_anchor_ &&
+                     session_epoch_ == f.session_epoch && f.capture_generation_utf8 &&
+                     generation_ == f.capture_generation_utf8 && f.clock_domain == CXWL_DEPTH_CLOCK_BOARD_MONOTONIC) {
+                const auto ns = *imu_anchor_ + int64_t(f.timestamp_ns);
+                if (ns >= 0) publish_color(f, rclcpp::Time(ns, get_clock()->get_clock_type()));
+            }
             return;
         }
         if (f.stream != CXWL_DEPTH_STREAM_DEPTH || f.coordinate != CXWL_DEPTH_COORDINATE_SENSOR_RADIAL)
             return;
-        auto h = header(tof_frame_, now());
+        auto stamp = now();
+        if (synchronized_) {
+            const auto *pair = CxwlDepth_SynchronizedFrame(&packet);
+            if (!pair || f.clock_domain != CXWL_DEPTH_CLOCK_BOARD_MONOTONIC)
+                throw std::runtime_error("Expected synchronized capture");
+            // Use one translation for all three streams. Preserve native stamps in timing.
+            if (!imu_anchor_ || session_epoch_ != f.session_epoch || imu_epoch_ != pair->imu_epoch)
+                return;
+            const auto ns = *imu_anchor_ + int64_t(f.timestamp_ns);
+            if (ns < 0) return;
+            stamp = rclcpp::Time(ns, stamp.get_clock_type());
+            auto color = f;
+            color.image = pair->rgb;
+            color.stream = CXWL_DEPTH_STREAM_VIDEO;
+            color.timestamp_ns = pair->rgb_ns;
+            color.sequence = pair->rgb_sequence;
+            publish_color(color, stamp, f.sequence);
+            sync_imu_->publish(imu_message(header(imu_frame_, stamp), pair->imu));
+            Timing timing;
+            timing.data = {uint64_t(ns), f.session_epoch, f.sequence, f.timestamp_ns,
+                           pair->rgb_sequence, pair->rgb_ns, pair->imu_epoch, pair->imu.sequence,
+                           pair->imu.timestamp_ns, pair->span_ns, pair->bound_ns, pair->warning,
+                           pair->rejected, pair->host_dropped};
+            sync_time_->publish(timing);
+        }
+        auto h = header(tof_frame_, stamp);
         depth_info_->publish(camera_info(h, src));
         depth_time_->publish(timing(h, f));
         if (radial_) radial_->publish(copy_image(h, src, CXWL_DEPTH_PIXEL_F32_LE, "32FC1", 4));
@@ -97,12 +218,14 @@ class Camera : public rclcpp::Node {
             imu_epoch_ = batch.imu_epoch;
             generation_ = generation;
             imu_anchor_ = receipt.nanoseconds() - int64_t(batch.fifo_done_ns);
+            imu_rate_.reset();
         }
         last_receipt_ = receipt.nanoseconds();
         uint64_t published = 0;
         for (uint32_t i = 0; i < batch.count; ++i) {
             const auto &sample = batch.samples[i];
-            if (!(sample.flags & CXWL_IMU_TIME_VALID)) continue;
+            // Select by measurement time, even when many batches arrive in one dispatch.
+            if (!imu_rate_.accept(batch, i)) continue;
             if (sample.flags & CXWL_IMU_CLOCK_RESET)
                 imu_anchor_ = receipt.nanoseconds() - int64_t(batch.fifo_done_ns);
             const int64_t ns = *imu_anchor_ + int64_t(sample.timestamp_ns);
@@ -152,8 +275,18 @@ public:
         mask_ = create_publisher<Image>("tof/valid_mask", qos);
         depth_info_ = create_publisher<CameraInfo>("depth/camera_info", qos);
         depth_time_ = create_publisher<Timing>("tof/timing", qos);
-        const bool enable_imu = option<bool>("enable_imu", false);
-        color_rate_ = ColorRate(option<int64_t>("color_max_fps", enable_imu ? 5 : 0));
+        synchronized_ = option<bool>("synchronized", false);
+        const auto rgb_hz = option<int64_t>("rgb_hz", 15);
+        if (rgb_hz != 15 && !(synchronized_ && rgb_hz == 30))
+            throw std::invalid_argument("rgb_hz must be 15 or 30. 30 requires synchronized=true");
+        rgb_hz_ = static_cast<uint32_t>(rgb_hz);
+        const bool enable_imu = option<bool>("enable_imu", false) || synchronized_;
+        imu_rate_ = cxwl::ImuRateLimiter(option<int64_t>("imu_max_hz", 500));
+        color_rate_ = ColorRate(option<int64_t>("color_max_fps", enable_imu && !synchronized_ ? 5 : 0));
+        if (synchronized_) {
+            sync_imu_ = create_publisher<Imu>("sync/imu", qos);
+            sync_time_ = create_publisher<Timing>("sync/timing", qos);
+        }
         if (option<bool>("publish_color", true)) {
             rgb_ = create_publisher<Image>("color/image_raw", qos);
             color_info_ = create_publisher<CameraInfo>("color/camera_info", qos);
@@ -178,7 +311,9 @@ public:
         const uint32_t bit = 1u << (mode_ - 1);
         if (!(caps.depth_modes & bit) || (imu_ && !(caps.imu_modes & bit)))
             throw std::runtime_error("Selected camera does not support the requested streams");
-        session.configure_streams(mode_, imu_ ? CXWL_MOTION_IMU : CXWL_MOTION_OFF, 0, imu_ ? 256 : 0);
+        // Select exactly once, in publish_imu. Keep FIFO accounting for imu/timing.
+        if (synchronized_) session.configure_synchronized(mode_, 0, 256, rgb_hz_);
+        else session.configure_streams(mode_, imu_ ? CXWL_MOTION_IMU : CXWL_MOTION_OFF, 0, imu_ ? 256 : 0);
         cxwl::check(CxwlDepth_SubscribeEx(session.get(), on_frame, nullptr, this));
         if (imu_) session.subscribe_imu(on_imu, this);
         cxwl::check(CxwlDepth_Start(session.get()));
@@ -193,8 +328,16 @@ public:
                 if (failure_) std::rethrow_exception(failure_);
                 auto status = cxwl::initialized<CxwlDepthSessionStatus>();
                 cxwl::check(CxwlDepth_GetSessionStatus(session.get(), &status));
-                if (status.state == CXWL_DEPTH_STATE_ERROR || status.board_files_required)
-                    throw std::runtime_error("Capture failed, category " + std::to_string(status.error_category));
+                if (status.state == CXWL_DEPTH_STATE_ERROR || status.board_files_required) {
+                    auto message = "Capture failed, category " + std::to_string(status.error_category);
+                    const auto snapshot = cxwl::state(session.get());
+                    const char *detail = sample_json_member(snapshot.c_str(), "depth_clear_reason");
+                    if (detail && *detail == '"') {
+                        const char *end = sample_json_skip(detail, 0);
+                        if (end && end > detail + 2) message += " " + std::string(detail + 1, end - 1);
+                    }
+                    throw std::runtime_error(message);
+                }
                 if (duration_.count() > 0) {
                     const auto tick = std::chrono::steady_clock::now();
                     if (!started && status.state == CXWL_DEPTH_STATE_STREAMING) started = tick;
@@ -208,13 +351,15 @@ public:
         }
         streaming_ = false;
         while (!session.try_close()) session.wait(50);
+        color_writer_.finish();
     }
 
 private:
-    uint32_t mode_{};
+    uint32_t mode_{}, rgb_hz_{15};
     std::chrono::seconds duration_{};
     ColorRate color_rate_;
-    bool streaming_{};
+    cxwl::ImuRateLimiter imu_rate_;
+    bool streaming_{}, synchronized_{};
     std::exception_ptr failure_;
     std::string runtime_, registry_, device_, serial_, tof_frame_, color_frame_, imu_frame_;
     std::optional<int64_t> imu_anchor_;
@@ -225,8 +370,9 @@ private:
     Publisher<Image> rgb_, z_, radial_, snr_, mask_;
     Publisher<CameraInfo> depth_info_, color_info_;
     Publisher<PointCloud2> points_;
-    Publisher<Imu> imu_;
-    Publisher<Timing> depth_time_, color_time_, imu_time_;
+    Publisher<Imu> imu_, sync_imu_;
+    Publisher<Timing> depth_time_, color_time_, imu_time_, sync_time_;
+    ColorWriter color_writer_;
 };
 } // namespace cxwl_ros
 

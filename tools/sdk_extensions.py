@@ -17,7 +17,8 @@ COMMON = {
                                   "Capture/Capture.csproj", "Capture/Program.cs")),
     "ros2/cxwl_depth_camera": ("Example/ros2/cxwl_depth_camera", (
         "package.xml", "CMakeLists.txt", "src/camera.cpp", "src/messages.hpp",
-        "launch/camera.launch.py", "config/camera.yaml", "config/fastdds-local.xml", "rviz/camera.rviz")),
+        "launch/camera.launch.py", "config/camera.yaml", "config/fastdds-local.xml",
+        "config/fastdds-shm-only.xml", "rviz/camera.rviz")),
 }
 EXTRAS = {
     "Base": {},

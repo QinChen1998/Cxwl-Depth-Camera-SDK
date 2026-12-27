@@ -221,6 +221,8 @@ sudo sh Script/cxwl-usb-network configure "$CXWL_DEPTH_USB_SERIAL"
 ```{language}
 {prefix}Imu{suffix} --id ID
 {prefix}CppImu{suffix} --id ID
+{prefix}CppImu{suffix} --id ID --sync --imu-max-hz 500
+{prefix}CppImu{suffix} --id ID --sync --rgb-hz 30 --imu-max-hz 500
 ```
 
 只需要双流时运行 `{prefix}QuickStart{suffix} board`。使用自己的程序时先查 `imu_modes`，再调用 `CxwlDepth_ConfigureStreams` 选择 `CXWL_MOTION_IMU`。示例使用 256 批缓冲。请及时派发事件，按样本检查时间有效位，遇到缺口、重连或代次变化时重建连续积分状态。"""
@@ -305,7 +307,7 @@ SDK 支持 48×32、8×8 和 16×16，每种分普通和高精度两档。回调
 dotnet run --project Example/csharp/Capture -- SDK/{'bin' if win else 'lib'} --id ID --depth-type z
 ```
 
-{'三流采集可运行 [Python IMU 示例](Example/python/imu.py)，C# 命令末尾可加 `--imu`，ROS 2 启动时可用 [IMU 参数文件](Example/ros2/cxwl_depth_camera/config/imu.yaml)。' if imu else '以上示例默认采集 RGB 和 ToF。'}
+{'三流采集可运行 [Python IMU 示例](Example/python/imu.py)，C# 命令末尾可加 `--imu`，ROS 2 启动时可用 [IMU 参数文件](Example/ros2/cxwl_depth_camera/config/imu.yaml)。采集服务支持 SYN1 时，C、C++、Python 和 C# 示例加 `--sync` 开启三路同步。彩色默认 15 Hz，可加 `--rgb-hz 30`。两档均约每秒输出 15 组，30 Hz 时另有不带配对深度的中间彩色帧。独立 IMU 默认 1000 Hz，可加 `--imu-max-hz 500` 调整。ROS 2 启动时用 `synchronized:=true`，彩色 30 Hz 时加 `rgb_hz:=30 color_max_fps:=0`。独立 IMU 默认 500 Hz，可用 `imu_max_hz:=1000` 调整，不影响组内匹配。' if imu else '以上示例默认采集 RGB 和 ToF。'}
 """
 
 

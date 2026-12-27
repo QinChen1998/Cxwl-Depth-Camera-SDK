@@ -1,5 +1,6 @@
 #pragma once
 #include "RvImuDecoder.h"
+#include "RvSyncReader.h"
 #include "../sdk/windows/CameraTransport.h"
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QTimer>
@@ -12,6 +13,8 @@ class Reader final : public QThread {
     const unsigned limit;
     mutable std::mutex mutex;
     std::deque<Packet> queue;
+    std::deque<RvSync::Frame> groups;
+    uint32_t dropped=0, intermediateDropped=0;
     CxwlDepthMotionStatus stats{};
     uint64_t startNs=0, startSeq=0;
     QString failure;
@@ -44,6 +47,22 @@ class Reader final : public QThread {
     void run() override {
         using namespace DeviceService::Transport;
         try {
+            if(capture.receipt["protocol"]=="SYN1") {
+                // Keep the same depth time horizon at either RGB rate.
+                const size_t imageLimit=capture.receipt["rgb_hz"]==30 ? 16u : 8u;
+                RvSync::receive(capture,[this](const Wire &w,const Packet *p){accept(w,p);},
+                    [this,imageLimit](RvSync::Frame f){
+                        std::lock_guard<std::mutex> lock(mutex);
+                        if(groups.size()>=imageLimit){
+                            auto preview=std::find_if(groups.begin(),groups.end(),[](const auto &g){return g.previewOnly;});
+                            if(preview!=groups.end()){groups.erase(preview);++intermediateDropped;}
+                            else if(f.previewOnly){++intermediateDropped;return;}
+                            else {groups.pop_front();++dropped;}
+                        }
+                        groups.push_back(std::move(f));
+                    },[this]{return isInterruptionRequested();});
+                return;
+            }
             const auto &id=capture.identity;
             auto channel=openChannel(id.endpoint,id.instance,id.boot);
             if(isInterruptionRequested())return;
@@ -94,6 +113,12 @@ public:
         stats.samples_dispatched+=count;
         return true;
     }
+    bool popGroup(RvSync::Frame &f) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if(groups.empty() || !failure.isEmpty())return false;
+        f=std::move(groups.front());groups.pop_front();
+        f.dropped=dropped;f.intermediateDropped=intermediateDropped;return true;
+    }
 };
 
 // Owned by the controller, accessed only from its event loop. A single timer
@@ -102,19 +127,29 @@ class Stream {
     std::unique_ptr<Reader> reader;
     CxwlDepthMotionStatus last{};
     unsigned capacity=64;
+    unsigned maxHz=1000;
+    CxwlDepthImuRateLimiter rate{};
+    uint32_t pendingFlags=0;
+    uint64_t pendingMissing=0;
     QByteArray generation;
 public:
     QTimer timer;
     std::function<void(const CxwlDepthImuBatch&)> deliver;
-    bool enabled() const {return last.profile==CXWL_MOTION_IMU;}
+    std::function<void(const RvSync::Frame&,const QByteArray&)> deliverGroup;
+    int syncRgbHz() const {
+        return last.profile==CXWL_MOTION_SYNC_RGB30 ? 30 : last.profile==CXWL_MOTION_SYNC ? 15 : 0;
+    }
+    bool synchronized() const {return syncRgbHz()!=0;}
+    bool enabled() const {return last.profile==CXWL_MOTION_IMU || synchronized();}
     CxwlDepthMotionStatus status() const {return reader?reader->snapshot():last;}
-    void configure(uint32_t profile,uint32_t batches) {
+    void configure(uint32_t profile,uint32_t batches,uint32_t hz=1000) {
         capacity=batches?batches:64;
+        maxHz=hz;rate={};pendingFlags=0;pendingMissing=0;
         last={}; last.size=sizeof(last); last.profile=profile;
     }
     void prepare() {
         end();
-        configure(last.profile,capacity);
+        configure(last.profile,capacity,maxHz);
         if(enabled())last.state=CXWL_MOTION_STARTING;
     }
     void begin(const DeviceService::Capture &capture,quint64 epoch) {
@@ -143,11 +178,25 @@ public:
         for(int i=0;reader && i<4 && budget.elapsed()<3;++i) {
             if(last.session_epoch!=epoch)break;
             Packet p;QString error;
-            if(!reader->pop(p,error))return error;
+            if(!reader->pop(p,error)){if(!error.isEmpty())return error;break;}
             CxwlDepthImuBatch batch{sizeof(CxwlDepthImuBatch),count,epoch,generation.constData(),
                 p.epoch,p.gap,p.first,p.missing,p.done,p.samples.data()};
+            if(synchronized() && maxHz) {
+                pendingFlags|=p.gap;pendingMissing+=p.missing;
+                uint32_t kept=0;
+                for(uint32_t j=0;j<count;++j)
+                    if(CxwlDepth_SelectImuSample(&rate,&batch,j,maxHz)==1)
+                        p.samples[kept++]=p.samples[j];
+                if(!kept)continue;
+                batch.count=kept;batch.first_sequence=p.samples.front().sequence;
+                batch.discontinuity=pendingFlags;batch.known_missing_before=pendingMissing;
+                pendingFlags=0;pendingMissing=0;
+            }
             if(deliver)deliver(batch);
         }
+        RvSync::Frame f;
+        if(reader && last.session_epoch==epoch && deliverGroup && reader->popGroup(f))
+            deliverGroup(f,generation);
         return {};
     }
 };

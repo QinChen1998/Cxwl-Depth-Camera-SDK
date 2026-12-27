@@ -5,6 +5,9 @@
     publish_points: true
     publish_color: true
     enable_imu: false
+    synchronized: false
+    rgb_hz: 15
+    imu_max_hz: 500
     tof_frame: tof_optical_frame
     color_frame: color_optical_frame
     imu_frame: imu_link

@@ -49,21 +49,36 @@ def _open_manager(lib, registry):
 
 
 class Camera:
-    """Read independent depth, color and optional IMU events from one selected device."""
+    """Set synchronized=True to request matched frames and up to 1000 Hz IMU.
+
+    Choose rgb_hz=15 (default) or 30. Matched depth stays at 15 Hz.
+    Set imu_max_hz to 1..1000 for timed samples, or 0 for complete FIFO batches.
+    Legacy imu=True alone continues to return the original independent streams.
+    """
 
     def __init__(self, *, device_id: Optional[str] = None, product_sn: Optional[str] = None,
                  runtime=None, registry=None, mode: int = 1, imu: bool = False,
                  color: bool = True, points: bool = True, quality: bool = True,
-                 queue_size: int = 16):
+                 queue_size: int = 16, synchronized: bool = False, imu_max_hz: Optional[int] = None,
+                 rgb_hz: Optional[int] = None):
         if (device_id is None) == (product_sn is None):
             raise ValueError("Specify exactly one of device_id and product_sn")
+        if type(synchronized) is not bool:
+            raise ValueError("synchronized must be True or False")
+        if rgb_hz is not None and (not synchronized or type(rgb_hz) is not int or rgb_hz not in (15, 30)):
+            raise ValueError("rgb_hz requires synchronized=True and 15 or 30")
         if not isinstance(queue_size, int) or queue_size < 1:
             raise ValueError("queue_size must be a positive integer")
         self._id = n.encode(device_id if device_id is not None else product_sn)
         self._attached = product_sn is not None
+        if imu_max_hz is not None and (not synchronized or type(imu_max_hz) is not int or not 0 <= imu_max_hz <= 1000):
+            raise ValueError("imu_max_hz requires synchronized=True and an integer from 0 to 1000")
         self._lib = n.Library(runtime)
         self._registry = registry
-        self._mode, self._imu = mode, imu
+        self._mode, self._imu = mode, imu or synchronized
+        self._synchronized = synchronized
+        self._rgb_hz = 15 if rgb_hz is None else rgb_hz
+        self._imu_max_hz = 1000 if imu_max_hz is None else imu_max_hz
         self._color, self._points, self._quality = color, points, quality
         self._pending = deque(maxlen=queue_size)
         self.dropped_events = 0
@@ -115,6 +130,10 @@ class Camera:
         if self.capabilities is None or not self.capabilities.supports(mode, self._imu):
             raise n.SdkError("Unsupported capture mode or IMU profile", n.UNAVAILABLE)
         options = n.Streams(c.sizeof(n.Streams), mode, 0, int(self._imu), 256 if self._imu else 0)
+        if self._synchronized:
+            profile = 3 if self._rgb_hz == 30 else 2
+            config = n.SyncStreams(n.Streams(c.sizeof(n.SyncStreams), mode, 0, profile, 256), self._imu_max_hz)
+            options = config.streams
         n.check(self._lib.ConfigureStreams(self._session, c.byref(options)), "ConfigureStreams")
         self._mode = mode
         self._generation = self._failure = None

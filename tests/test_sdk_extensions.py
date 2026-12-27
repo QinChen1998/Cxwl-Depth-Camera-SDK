@@ -48,10 +48,21 @@ class ExtensionFiles(unittest.TestCase):
         self.assertIn(b"enable_imu: true", imu[ros+"config/imu.yaml"])
         self.assertIn(b"color_max_fps: 5", imu[ros+"config/imu.yaml"])
         self.assertIn(b"color_max_fps", base[ros+"launch/camera.launch.py"])
+        for edition in (base, imu):
+            self.assertIn(b"imu_max_hz", edition[ros+"launch/camera.launch.py"])
+            self.assertIn(b"imu_max_hz: 500", edition[ros+"config/camera.yaml"])
+            self.assertIn(b"synchronized: false", edition[ros+"config/camera.yaml"])
+            self.assertIn(b"rgb_hz: 15", edition[ros+"config/camera.yaml"])
+            self.assertIn(b"rgb_hz", edition[ros+"launch/camera.launch.py"])
+        self.assertIn(b"imu_max_hz: 500", imu[ros+"config/imu.yaml"])
         profile = ElementTree.fromstring(base[ros+"config/fastdds-local.xml"])
         self.assertEqual(profile.findtext(".//{*}segment_size"), "33554432")
         self.assertEqual(profile.findtext(".//{*}address"), "127.0.0.1")
         self.assertEqual(profile.findtext(".//{*}useBuiltinTransports"), "false")
+        local = ElementTree.fromstring(base[ros+"config/fastdds-shm-only.xml"])
+        self.assertEqual(local.findtext(".//{*}segment_size"), "134217728")
+        self.assertEqual(local.findtext(".//{*}useBuiltinTransports"), "false")
+        self.assertEqual([t.text for t in local.findall(".//{*}type")], ["SHM"])
         recording = imu[ros+"config/imu-record.yaml"].decode().splitlines()
         self.assertEqual({line for line in recording if not line.startswith(" ")},
                          {"/camera/" + name + ":" for name in

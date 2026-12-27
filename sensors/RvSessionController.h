@@ -42,6 +42,7 @@ public:
     bool automaticConnecting() const { return m_automaticConnectionStage != AutomaticConnectionStage::Idle; }
     RvTunerController *tuner() const { return m_tuner; }
     RvImu::Stream &motion();
+    void synchronizedReady();
     const CxwlDepthDeviceCapabilities *captureCapabilities() const;
     bool userStopped() const { return m_userStopped; }
     bool retainingRecoveryDisplay() const { return !m_destroying && !m_userStopped && m_recoveryDisplayTimer.isActive(); }

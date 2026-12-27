@@ -75,7 +75,7 @@ def run(args):
     if args.imu:
         for name in ('Imu', 'CppImu'):
             line = launch(name, str(runtime), str(registry), selected)
-            match = re.search(r'RGB (\d+) frames, ToF (\d+) frames, IMU ([\d.]+) Hz, (\d+) samples, (\d+) gaps', line)
+            match = re.search(r'RGB (\d+) frames, ToF (\d+) frames, IMU (?:source )?([\d.]+) Hz, (\d+) samples, (\d+) gaps', line)
             ensure(match, 'Missing IMU statistics')
             data = dict(rgb=int(match[1]), depth=int(match[2]), hz=float(match[3]),
                         samples=int(match[4]), gaps=int(match[5]))

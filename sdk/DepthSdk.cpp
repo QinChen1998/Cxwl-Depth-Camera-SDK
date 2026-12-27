@@ -219,6 +219,93 @@ struct CxwlDepthSession {
         return managedId(device);
     }
 
+    void synchronizedGroup(const RvSync::Frame &g,const QByteArray &generation)
+    {
+        if(delivering || controller->userStopped() || !controller->motion().synchronized())return;
+        const int rgbHz=controller->motion().syncRgbHz();
+        if(g.previewOnly) {
+            if(!onFrame && !onFrameEx)return;
+            const auto device=deviceIdentifier();
+            const auto json=QJsonDocument(QJsonObject{{"protocol","SYN1"},{"sync_role","intermediate"},
+                {"rgb_hz",rgbHz},{"rgb_sequence",qint64(g.meta.rgbId)},{"rgb_ns",qint64(g.meta.rgb)},
+                {"intermediate_dropped",qint64(g.intermediateDropped)},
+                {"source_generation",QString::fromLatin1(generation)}}).toJson(QJsonDocument::Compact);
+            CxwlDepthFrameEx color{};color.size=sizeof(color);
+            auto &f=color.frame;f.size=sizeof(f);f.mode=modeOf(*controller);
+            f.stream=CXWL_DEPTH_STREAM_VIDEO;f.coordinate=CXWL_DEPTH_COORDINATE_NONE;
+            f.device_id_utf8=device.constData();f.capture_generation_utf8=generation.constData();
+            f.clock_domain=CXWL_DEPTH_CLOCK_BOARD_MONOTONIC;f.session_epoch=controller->presentationEpoch();
+            f.metadata_json_utf8=json.constData();f.sequence=g.meta.rgbId;f.timestamp_ns=g.meta.rgb;
+            f.image=rgbView(g.image);
+            QScopedValueRollback<bool> dispatch(delivering,true);
+            noteCallback();
+            if(onFrame)onFrame(user,&f);
+            if(onFrameEx)onFrameEx(user,&color);
+            return;
+        }
+        controller->synchronizedReady();
+        if(!videoAvailable || !depthAvailable) {
+            videoAvailable=depthAvailable=true;event(CXWL_DEPTH_EVENT_STATE_CHANGED);
+        }
+        const auto &m=g.meta;
+        const auto mode=controller->dtofCandidateMode();
+        const uint32_t w=RvCaptureContract::columns(mode), h=RvCaptureContract::rows(mode);
+        const auto device=deviceIdentifier();
+        CxwlDepthSyncFrame paired{};
+        paired.imu=RvSync::measurement(m);
+        paired.rgb=rgbView(g.image);paired.rgb_ns=m.rgb;paired.publish_ns=m.publish;paired.sof_ns=m.sof;
+        paired.span_ns=m.span;paired.bound_ns=m.bound;paired.rgb_sequence=m.rgbId;
+        paired.sensor_frame=m.frame;paired.imu_epoch=m.epoch;paired.warning=m.warning;
+        paired.rejected=g.rejected;paired.host_dropped=g.dropped;
+        auto &depth=paired.depth;
+        depth.size=sizeof(paired);
+        depth.snr={g.snr.constData(),uint64_t(g.snr.size()),w,h,w,CXWL_DEPTH_PIXEL_U8};
+        depth.valid_mask={g.valid.constData(),uint64_t(g.valid.size()),w,h,w,CXWL_DEPTH_PIXEL_U8};
+        CxwlDepthImage xyz{g.points.constData(),uint64_t(g.points.size()),w,h,w*12,CXWL_DEPTH_PIXEL_XYZ_F32_LE};
+        const auto &imu=paired.imu;
+        auto vector=[](const auto &v){return QJsonArray{double(v[0]),double(v[1]),double(v[2])};};
+        const QJsonObject sync{{"rgb_ns",qint64(m.rgb)},{"tof_ns",qint64(m.center)},{"publish_ns",qint64(m.publish)},
+            {"sof_ns",qint64(m.sof)},{"imu_ns",qint64(m.imu)},{"imu_sequence",qint64(m.sample)},
+            {"imu_epoch",qint64(m.epoch)},{"tick24",qint64(imu.tick24)},{"gyro_rad_s",vector(imu.gyro_rad_s)},
+            {"specific_force_m_s2",vector(imu.specific_force_m_s2)},{"rgb_sequence",qint64(m.rgbId)},
+            {"tof_sequence",qint64(m.seq)},{"sensor_frame",qint64(m.frame)},{"warning",qint64(m.warning)},
+            {"span_ns",qint64(m.span)},{"bound_ns",qint64(m.bound)},{"rejected",qint64(g.rejected)},
+            {"host_dropped",qint64(g.dropped)}};
+        observedMetadata={{"protocol","SYN1"},{"sync",sync},{"source_generation",QString::fromLatin1(generation)},
+            {"rgb_hz",rgbHz},{"sync_role","paired"},
+            {"intermediate_dropped",qint64(g.intermediateDropped)},
+            {"depth_unit","sensor_radial_m_float32"},{"sensor_mode",RvCaptureContract::sensorMode(mode)},
+            {"width",int(w)},{"height",int(h)},{"processing_fov_correction",6},{"native_order",true},
+            {"sensor_fov_correction",g.sensorFov},{"rgb_tof_sync_mode","phase"},
+            {"period_ms",g.periodMs},{"iterations",g.iterations},{"threshold",g.threshold},
+            {"tof_sequence",qint64(m.seq)},{"tof_timestamp_ns",qint64(m.center)},{"tof_reused",false}};
+        if(const auto *caps=controller->captureCapabilities()) {
+            observedMetadata["tof_index"]=0;
+            observedMetadata["tof_mount_degrees"]=caps->tof_mount_degrees;
+        }
+        if(!onFrame && !onFrameEx)return;
+        const auto json=QJsonDocument(observedMetadata).toJson(QJsonDocument::Compact);
+        auto &f=depth.frame;f.size=sizeof(f);f.mode=modeOf(*controller);
+        f.device_id_utf8=device.constData();f.capture_generation_utf8=generation.constData();
+        f.clock_domain=CXWL_DEPTH_CLOCK_BOARD_MONOTONIC;f.session_epoch=controller->presentationEpoch();
+        f.metadata_json_utf8=json.constData();f.stream=CXWL_DEPTH_STREAM_DEPTH;
+        f.coordinate=CXWL_DEPTH_COORDINATE_SENSOR_RADIAL;f.sequence=m.seq;f.timestamp_ns=m.center;
+        f.image={g.range.constData(),uint64_t(g.range.size()),w,h,w*4,CXWL_DEPTH_PIXEL_F32_LE};
+        CxwlDepthSyncColor match{};
+        match.tof_sequence=m.seq;match.tof_ns=m.center;
+        auto &color=match.color;color.size=sizeof(match);color.frame=f;
+        color.frame.stream=CXWL_DEPTH_STREAM_VIDEO;color.frame.sequence=m.rgbId;color.frame.timestamp_ns=m.rgb;
+        color.frame.coordinate=CXWL_DEPTH_COORDINATE_NONE;color.frame.image=paired.rgb;
+        QScopedValueRollback<bool> dispatch(delivering,true);
+        noteCallback();
+        if(onFrame)onFrame(user,&color.frame);
+        if(onFrameEx)onFrameEx(user,&color);
+        QScopedValueRollback<BorrowedCloud> borrow(callbackCloud,{&f,xyz});
+        noteCallback();
+        if(onFrame)onFrame(user,&f);
+        if(onFrameEx)onFrameEx(user,&depth);
+    }
+
     void video(const QImage &image, quint64 sequence, qint64 decodedNs, const QString &generation)
     {
         if (delivering || controller->userStopped()) return;
@@ -528,6 +615,9 @@ std::unique_ptr<CxwlDepthSession> createSession(const QString &runtime, const QS
         RuntimeDiscovery::setSdkPaths(runtime, preferences);
     }
     sdk->controller = std::make_unique<RvSessionController>(nullptr, store);
+    sdk->controller->motion().deliverGroup = [session=sdk.get()](const RvSync::Frame &f,const QByteArray &generation) {
+        session->synchronizedGroup(f,generation);
+    };
     sdk->controller->motion().deliver = [session=sdk.get()](const CxwlDepthImuBatch &batch) {
         if (!session->onImu || session->delivering || session->controller->userStopped()) return;
         QScopedValueRollback<bool> dispatch(session->delivering, true);
@@ -1064,7 +1154,7 @@ CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_SelectDevice(CxwlDepthSession *session
 }
 
 namespace {
-CxwlDepthResult selectedCapabilities(CxwlDepthSession &sdk, CxwlDepthDeviceCapabilities &out)
+CxwlDepthResult selectedCapabilities(CxwlDepthSession &sdk, CxwlDepthDeviceCapabilities &out,int syncRgbHz=0)
 {
     if (sdk.busy() || sdk.controller->waitingForReconnect()) return CXWL_DEPTH_BUSY;
     if (const auto *active = sdk.controller->captureCapabilities()) {
@@ -1078,7 +1168,9 @@ CxwlDepthResult selectedCapabilities(CxwlDepthSession &sdk, CxwlDepthDeviceCapab
     const auto store = sdk.controller->deviceStorePath();
     if (device.attachedProduct.isEmpty() && RvDeviceStore(store).byId(device.id).json() != device.json())
         return CXWL_DEPTH_DEVICE_NOT_FOUND;
-    out = DeviceService::Transport::verified(device).capabilities;
+    const auto identity=DeviceService::Transport::verified(device);
+    out = identity.capabilities;
+    if(syncRgbHz && !identity.supportsSync(syncRgbHz))return CXWL_DEPTH_UNAVAILABLE;
     TofMountStore::resolve(out, store, TofMountStore::binding(device.serial, device.identity()));
     return CXWL_DEPTH_OK;
 }
@@ -1124,22 +1216,30 @@ CxwlDepthResult CXWL_DEPTH_CALL CxwlDepth_ConfigureStreams(
 {
     return publicCall(__func__, [&] {
         return withSession(session, [&](CxwlDepthSession &sdk) -> CxwlDepthResult {
-            if (!options || options->size < sizeof(*options) || options->motion_profile > CXWL_MOTION_IMU
+            if (!options || options->size < sizeof(*options) || options->motion_profile > CXWL_MOTION_SYNC_RGB30
                 || options->queue_batches > 256) return CXWL_DEPTH_INVALID_ARGUMENT;
+            const int rgbHz=options->motion_profile==CXWL_MOTION_SYNC_RGB30 ? 30 :
+                            options->motion_profile==CXWL_MOTION_SYNC ? 15 : 0;
+            uint32_t hz=1000;
+            if(rgbHz && options->size!=sizeof(*options)) {
+                if(options->size<sizeof(CxwlDepthSyncOptions))return CXWL_DEPTH_INVALID_ARGUMENT;
+                hz=reinterpret_cast<const CxwlDepthSyncOptions*>(options)->imu_max_hz;
+                if(hz>1000)return CXWL_DEPTH_INVALID_ARGUMENT;
+            }
             const auto *scheme = RvDtofCandidates::schemeForSdkMode(options->mode);
             if (!scheme) return CXWL_DEPTH_INVALID_ARGUMENT;
             if (!sdk.controller->userStopped() || sdk.busy()) return CXWL_DEPTH_BUSY;
             if (options->tof_index != 0) return CXWL_DEPTH_UNAVAILABLE;
             CxwlDepthDeviceCapabilities caps{};
-            const auto result = selectedCapabilities(sdk, caps);
+            const auto result = selectedCapabilities(sdk, caps,rgbHz);
             if (result != CXWL_DEPTH_OK) return result;
-            const bool imu = options->motion_profile == CXWL_MOTION_IMU;
+            const bool imu = options->motion_profile != CXWL_MOTION_OFF;
             if (!DeviceProfiles::supports(caps, options->mode, options->tof_index, imu)
                 || (imu && qEnvironmentVariable("CXWL_DEPTH_RGB_TOF_SYNC", "off") != "off"))
                 return CXWL_DEPTH_UNAVAILABLE;
             sdk.controller->selectImagingScheme(QLatin1String(scheme->name));
             if (modeOf(*sdk.controller) != options->mode) return CXWL_DEPTH_UNAVAILABLE;
-            sdk.controller->motion().configure(options->motion_profile, options->queue_batches);
+            sdk.controller->motion().configure(options->motion_profile, options->queue_batches,hz);
             sdk.error.clear();
             return CXWL_DEPTH_OK;
         });

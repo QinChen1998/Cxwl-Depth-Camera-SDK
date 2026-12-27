@@ -1,6 +1,6 @@
 # CXWL 深度相机 SDK
 
-**SDK 3.3.0 · C ABI v3 · C++17**　支持 Windows x64、Linux x86-64 和 Linux ARM64，适用于 RV1103 + RGB + 单 ToF 相机。相机支持 IMU 时，可在同一会话中获取六轴数据。
+**SDK 3.4.0 · C ABI v3 · C++17**　支持 Windows x64、Linux x86-64 和 Linux ARM64，适用于 RV1103 + RGB + 单 ToF 相机。相机支持 IMU 时，可在同一会话中获取六轴数据。
 
 [Windows 接入](docs/DEPTH_SDK_WINDOWS.md) · [Linux 接入](docs/DEPTH_SDK_LINUX.md) · [公开 C 接口](sdk/DepthSdk.h) · [C++ 封装](sdk/DepthSdk.hpp) · [C/C++ 示例](sdk/examples) · [版本记录](tools/sdk_package/CHANGELOG.md)
 
@@ -18,6 +18,8 @@
 
 例如，**RV1103 + SC3336 + TMF8829 + LSM6DS3TR-C** 可以选择两版。两版在同一平台共用核心库与公开头文件。自行编写的程序默认关闭 IMU。三流还需相机固件支持，先确认目标档位在 `imu_modes` 中。[六轴 IMU 接入](docs/sdk/motion.md)
 
+需要逐帧获取同组 RGB、ToF 和 IMU 时，使用支持 SYN1 的采集服务，按[三路同步](docs/sdk/motion.md#三路同步)开启。同步时彩色图默认 15 Hz，可选 30 Hz。两种设置均约每秒输出 15 组，30 Hz 时另有不带深度的中间彩色帧。独立 IMU 回调默认 1000 Hz，ROS 2 的 `imu/data_raw` 默认 500 Hz。修改输出频率不影响组内匹配。原有双流和独立 IMU 程序保留原采集方式。
+
 | 应用运行平台 | 压缩包文件名后缀 | 登记后从包根目录启动 |
 |---|---|---|
 | Windows x64 | `Windows-x64.zip` | 双击 `StartCapture.cmd` |
@@ -33,6 +35,8 @@
 3. 运行上表中的采集入口。SDK 提供 48×32、8×8、16×16 各普通和高精度两档。Viewer 提供 48×32 两档。点云使用板端同帧 XYZ。要将点云叠加到彩色图，请使用与装配匹配的标定参数。[配准示例](docs/sdk/registration.md)随附顺时针 90° 参考外参。
 
 ## 从 3.1.2 迁移与后续维护
+
+- 3.4.0 保留 3.3.0 的 C 导出和原有采集方式。三路同步需要配套的 IMU 硬件和采集服务。相机不支持所选同步方式时返回 `CXWL_DEPTH_UNAVAILABLE`，应用可在停采且空闲后重新选择独立流。
 
 - 3.3.0 沿用 ABI v3 和 3.2.0 的 59 个 C 导出。原双流调用顺序、径向深度与停采回执语义保持不变。按帧选择 R 或 Z 使用头文件内联函数，无需改动已有调用。使用随附封装时部署配套的运行库。采集异常后先确认旧会话已释放，再由所有者线程调用 `CxwlDepth_Reconnect`。[会话与回调](docs/sdk/lifecycle.md)
 - 后续功能从 `main` 开发，以 [sdk/product.json](sdk/product.json) 为版本依据。按主机平台构建，用应用入口和示例区分版本。安装角度、外参和 IMU 选流各自独立。新增机型先补齐[能力解析和平台适配](docs/ARCHITECTURE.md#产品配置与扩展)及[配置回归](docs/TESTING.md#统一-sdk-配置回归)。

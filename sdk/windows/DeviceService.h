@@ -30,6 +30,10 @@ struct Identity {
     QList<int> modes;
     QJsonObject product{};
     CxwlDepthDeviceCapabilities capabilities{};
+    bool synchronized=false, syncRgb30=false;
+    bool supportsSync(int rgbHz) const {
+        return synchronized && (rgbHz==15 || (rgbHz==30 && syncRgb30));
+    }
 };
 struct Capture {
     Identity identity;
@@ -45,7 +49,7 @@ RvDeviceProfile profile(const Identity &,const QVector<RvDeviceProfile> &);
 void enroll(const Identity &);
 QString hostAuthorizationId(const Identity &);
 Capture start(const RvDeviceProfile &,int mode,const QString &generation,const QString &expectedBoot,
-              bool imu,const QString &store);
+              bool imu,const QString &store,int syncRgbHz=0);
 void stop(const Capture &);
 void heartbeat(const Capture &);
 QJsonObject manage(const RvDeviceProfile &,const QByteArray &operation);

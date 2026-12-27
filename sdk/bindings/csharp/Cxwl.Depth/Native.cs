@@ -15,7 +15,8 @@ internal static unsafe class Native
     {
         if (!Environment.Is64BitProcess || !BitConverter.IsLittleEndian ||
             sizeof(Options) != 24 || sizeof(Image) != 32 || sizeof(Frame) != 104 ||
-            sizeof(FrameEx) != 176 || sizeof(Streams) != 20 || sizeof(Capabilities) != 36 ||
+            sizeof(FrameEx) != 176 || sizeof(Streams) != 24 || sizeof(Capabilities) != 36 ||
+            Marshal.OffsetOf<Streams>(nameof(Streams.ImuMaxHz)).ToInt32() != 20 ||
             sizeof(Status) != 320 || sizeof(Batch) != 64 || sizeof(ImuSample) != 80 ||
             Marshal.OffsetOf<ImuSample>(nameof(ImuSample.AngularVelocity)).ToInt32() != 52)
             throw new PlatformNotSupportedException("Expected a 64-bit SDK ABI v3 layout");
@@ -64,7 +65,7 @@ internal static unsafe class Native
     [StructLayout(LayoutKind.Sequential)]
     internal struct Streams
     {
-        public uint Size, Mode, TofIndex, MotionProfile, QueueBatches;
+        public uint Size, Mode, TofIndex, MotionProfile, QueueBatches, ImuMaxHz;
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -128,6 +128,22 @@ inline CxwlDepthFrame frame_point_cloud(const CxwlDepthFrame &depth) {
     check(CxwlDepth_GetFramePointCloud(&depth, &view));
     return view;
 }
+
+// Keep one instance per stream. The selected readings retain their original timestamps.
+class ImuRateLimiter {
+    CxwlDepthImuRateLimiter state_{};
+    uint32_t max_hz_;
+public:
+    explicit ImuRateLimiter(int64_t max_hz = 0) {
+        if (max_hz < 0 || max_hz > 1000) throw std::invalid_argument("IMU maximum rate must be 0..1000 Hz");
+        max_hz_ = static_cast<uint32_t>(max_hz);
+    }
+    void reset() noexcept { state_ = {}; }
+    bool accept(const CxwlDepthImuBatch &batch, uint32_t index) noexcept {
+        return CxwlDepth_SelectImuSample(&state_, &batch, index, max_hz_) == 1;
+    }
+};
+
 enum class DepthType : uint32_t { Radial = CXWL_DEPTH_RADIAL, Z = CXWL_DEPTH_Z };
 
 // Copy in the callback. The result is row-major, in metres, independent of the borrowed frame.
@@ -230,6 +246,10 @@ public:
     }
     void set_tof_mount(int32_t degrees, uint32_t tof_index = 0) {
         check(CxwlDepth_SetTofMount(handle_, tof_index, degrees), handle_);
+    }
+    void configure_synchronized(uint32_t mode, uint32_t imu_max_hz = 1000, uint32_t queue_batches = 0,
+                                uint32_t rgb_hz = 15) {
+        check(CxwlDepth_ConfigureSynchronizedRgb(handle_, mode, rgb_hz, imu_max_hz, queue_batches), handle_);
     }
     void configure_streams(uint32_t mode, uint32_t motion = CXWL_MOTION_OFF,
                            uint32_t tof_index = 0, uint32_t queue_batches = 0) {

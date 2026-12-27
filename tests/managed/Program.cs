@@ -16,6 +16,14 @@ static void Expect<T>(Action action) where T : Exception
 }
 
 var info = new FrameInfo(1, "a", "b", 1, 2, 2, 1, 2, 2, "{}");
+var preview = new ColorFrame(info, []);
+Require(!preview.HasSyncedTof, "Independent color");
+Require(!(preview with { Info = info with { MetadataJson = "{\"sync_role\":\"intermediate\"}" } }).HasSyncedTof,
+        "Intermediate color");
+Require((preview with { Info = info with { MetadataJson = "{\"sync\":{\"tof_sequence\":42}}" } }).SyncedTofSequence == 42,
+        "Paired color");
+Expect<ArgumentOutOfRangeException>(() => new Camera("", "", synchronized: true, rgbHz: 25));
+Expect<ArgumentOutOfRangeException>(() => new Camera("", "", synchronized: false, rgbHz: 30));
 var frame = new DepthFrame(info, [5, 0, 5, 0], [3, 0, 4, 0, 0, 0, -4, 0, 3, 0, 0, 0],
                            [99, 0, 60, 0], [1, 1, 0, 0]);
 Require(frame.Depth(DepthType.Z).SequenceEqual(new float[] {4, 0, 3, 0}), "Z plane");
@@ -24,11 +32,33 @@ Require(frame.IsValid(0) && !frame.IsValid(1) && !frame.IsValid(2), "Validity");
 Expect<SdkException>(() => (frame with { XyzM = null }).Depth(DepthType.Z));
 Expect<ArgumentOutOfRangeException>(() => frame.Depth((DepthType)9));
 Require(Marshal.SizeOf<ImuSample>() == 80 && new ImuSample { Flags = 1 }.TimeValid, "IMU layout");
+var readings = new ImuBatch(1, "A", 1, 0, 1, 0, 0, [
+    new ImuSample(), new ImuSample { Flags = 1, TimestampNs = 100 },
+    new ImuSample { Flags = 1, TimestampNs = 1000099 },
+    new ImuSample { Flags = 1, TimestampNs = 1000100 }]);
+var rate = new ImuRateLimiter(1000);
+var native = readings with { Samples = Enumerable.Range(0, 1713).Select(i => new ImuSample {
+    Flags = 1, TimestampNs = ulong.MaxValue - 1000000000UL + (ulong)i * 1000000000UL / 1713 }).ToArray() };
+foreach (var hz in new[] { 1, 333, 500, 1000 })
+    Require(new ImuRateLimiter(hz).Select(native).Length == hz, "Fractional rate");
+Require(new ImuRateLimiter().Select(readings).Length == 3, "Uncapped valid samples");
+Require(rate.Select(readings).Select(s => s.TimestampNs).SequenceEqual(new ulong[] { 100, 1000100 }),
+        "One millisecond minimum");
+Require(rate.Select(readings).Length == 0, "Cross-batch limit");
+Require(rate.Select(readings with { Discontinuity = 4 }).Length == 2, "Gap resets limiter");
+Require(rate.Select(readings with { ImuEpoch = 2 }).Length == 2, "IMU epoch");
+Require(rate.Select(readings with { ImuEpoch = 2, CaptureGeneration = "B" }).Length == 2, "New generation");
+rate.Reset();
+Require(rate.Select(readings).Length == 2, "Explicit reset");
+Expect<ArgumentOutOfRangeException>(() => new ImuRateLimiter(-1));
+Expect<ArgumentOutOfRangeException>(() => new ImuRateLimiter(1001));
 var capabilities = new DeviceCapabilities(1, 1, 1, 1, 63, 4, 90, 1);
 Require(Enumerable.Range(1, 6).All(i => capabilities.Supports(i)), "Six modes");
 Require(capabilities.Supports(3, true) && !capabilities.Supports(1, true), "IMU mask");
 Expect<ArgumentException>(() => new Camera("", "bad\0id"));
 Expect<ArgumentOutOfRangeException>(() => new Camera("", "id", mode: 7));
+Expect<ArgumentOutOfRangeException>(() => new Camera("", "id", synchronized: true, imuMaxHz: 1001));
+Expect<ArgumentOutOfRangeException>(() => new Camera("", "id", synchronized: true, imuMaxHz: -1));
 if (args.Length == 0)
 {
     Console.WriteLine("Managed offline checks passed");
