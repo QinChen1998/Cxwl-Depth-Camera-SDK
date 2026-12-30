@@ -13,7 +13,10 @@ from collections import deque, namedtuple
 from dataclasses import dataclass
 from pathlib import Path
 
+from .deployment import BOOT, IDLE, OWNER, Deployment
+
 ROOT = Path(__file__).resolve().parent
+UART_GUARD = ROOT.parent / "tools" / "iic_h265_preview" / "imu_uart.sh"
 FLAGS = getattr(sp, "CREATE_NO_WINDOW", 0)
 IMU, FRAME, DIAG, END, PREVIEW = range(1, 6)
 META = struct.Struct("<9Q8I6hI")
@@ -444,9 +447,20 @@ def adb(*args,timeout=15):
     return result.stdout.decode("utf8","replace").strip()
 
 
+def adb_states(*,timeout=15):
+    """Keep offline states for the UI, but never target an ambiguous serial."""
+    states={}
+    for line in adb("devices","-l",timeout=timeout).splitlines():
+        fields=line.split()
+        if len(fields)<2 or line.startswith("List of devices") or not re.fullmatch(r"[a-zA-Z0-9_-]+",fields[0]):
+            continue
+        serial,state=fields[:2]
+        states[serial]="duplicate" if serial in states else state
+    return states
+
+
 def devices():
-    return [x[0] for line in adb("devices","-l").splitlines() if len(x:=line.split())>=2 and x[1]=="device"
-            and re.fullmatch(r"[a-zA-Z0-9_-]+",x[0])]
+    return [serial for serial,state in adb_states().items() if state=="device"]
 
 
 class Session:
@@ -470,6 +484,8 @@ class Session:
         self.recoverable=False
         self.link_lost=False
         self.readback=None
+        self.uart2="not_checked" if cfg.imu else "skipped"
+        self.deployment=Deployment(self)
 
     def log(self,line):
         with self.logs:
@@ -509,29 +525,39 @@ class Session:
         self.stream.step=self.config["step"]
         self.stream.zones=self.config["cols"]*self.config["rows"]
         self.log(f"{self.serial} · V1.3.3 · {self.config}")
-        if self.serial not in devices():
-            raise RuntimeError("ADB 设备已离线")
+        self.initial_devices=set(devices())
+        if self.serial not in self.initial_devices:
+            raise RuntimeError(f"ADB · {self.serial} 已离线或板号不唯一，未部署。请核对最新设备列表。")
         identity=self.shell("grep Serial /proc/cpuinfo; cat /proc/sys/kernel/random/boot_id; tr '\\000' ' ' </proc/device-tree/compatible;echo; pidof rkipc || :")
         self.log(identity)
         lines=[s.strip() for s in identity.splitlines() if s.strip()]
-        if lines[0].split()[-1]!=self.serial or 'rockchip,rv1103' not in lines[2].split():
-            raise RuntimeError("RV1103 板号或板型不符")
+        if (len(lines)<3 or lines[0].split()[-1]!=self.serial or 'rockchip,rv1103' not in lines[2].split()
+                or not BOOT.fullmatch(lines[1])):
+            raise RuntimeError("RV1103 板号、板型或启动标识不符")
         self.boot_id=lines[1]
         self.had_camera=len(lines)>3
-        self.shell("test ! -e /run/tri_middleware.lock && test ! -e /run/rv1103_rgb_tof_v1_3.lock && "
-                   "test ! -e /run/rv1103_imu_workstation.lock && ! pidof tri_imu tri_consumer tof_driver "
-                   "tof_sync_driver irq_driver preview_consumer algorithm_consumer || { echo 'Sensor busy';exit 1; }")
-        path=self.shell("mktemp -d /tmp/tri_app.XXXXXX")
-        if not re.fullmatch(r"/tmp/tri_app\.[a-zA-Z0-9]{6}",path):
-            raise RuntimeError("临时目录校验失败")
-        self.remote=path
-        self.log(f"临时部署 {path}")
+        self.deployment.acquire()
+        self.deployment.retry_pending()
+        if self.stop.is_set():
+            return
+        idle=self.shell(IDLE+" && echo IDLE || exit 1")
+        if idle!="IDLE":
+            raise RuntimeError("板端已有采集或无法确认空闲，未部署")
+        if self.had_camera and not self.cfg.take:
+            raise RuntimeError("rkipc 正在使用相机，未允许接管，未部署")
+        path,owner_digest=self.deployment.allocate()
         adb("-s",self.serial,"push",str(ROOT/"board")+"/.",path+"/",timeout=30)
         version=self.shell("cd "+path+" && chmod 700 bin/* && cat VERSION")
         if version!="V1.3.3":
             raise RuntimeError("部署版本不匹配")
         files=[f for f in (ROOT/"board").rglob("*") if f.is_file()]
         digests={f.relative_to(ROOT/"board").as_posix():hashlib.sha256(f.read_bytes()).hexdigest() for f in files}
+        digests[OWNER]=owner_digest
+        if self.cfg.imu:
+            if not UART_GUARD.is_file():
+                raise RuntimeError("缺少 imu_uart.sh，请完整解压工作台")
+            digests[UART_GUARD.name]=hashlib.sha256(UART_GUARD.read_bytes()).hexdigest()
+            adb("-s",self.serial,"push",str(UART_GUARD),path+"/"+UART_GUARD.name)
         actual=self.shell("cd "+path+" && find . -type f -exec sha256sum {} \\;")
         if {s.split()[1][2:]:s.split()[0] for s in actual.splitlines() if s.strip()}!=digests:
             raise RuntimeError("板端部署摘要不匹配")
@@ -539,6 +565,41 @@ class Session:
         if self.cfg.h265:
             self.video_port=self.forward(8840)
         self.log("完整 board 部署校验通过")
+        if self.cfg.imu and not self.stop.is_set():
+            self.prepare_int1()
+
+    def prepare_int1(self):
+        """Source the verified guard directly under adbd, before run.sh takes the camera."""
+        self.log("IMU · 正在检查 GPIO42，只有确认 UART2_M1 调试占用才临时释放引脚…")
+        # This BSP uses legacy ADB shell. Require the guard verdict AND lock cleanup
+        # marker because a successful adb process alone does not confirm shell success.
+        cmd=f"""set -eu
+cd {self.remote}
+fail() {{ echo "IMU ERROR $*"; exit 1; }}
+test "$(cat /proc/sys/kernel/random/boot_id)" = "{self.boot_id}" &&
+test "$(awk '/^Serial/ {{print $NF}}' /proc/cpuinfo)" = "{self.serial}" || fail "板号或启动标识变化"
+lock=/run/rv1103_imu_workstation.lock
+mkdir "$lock" || fail "IMU 正在使用或部署"
+trap 'rmdir "$lock" && echo UART_GUARD_DONE' EXIT
+trap 'exit 1' HUP TERM INT PIPE
+test ! -e /run/tri_middleware.lock && ! pidof tri_imu tri_consumer >/dev/null || fail "三路采集正在使用"
+. ./imu_uart.sh"""
+        self.uart2="unconfirmed"
+        try:
+            reply=self.shell(cmd)
+        except (RuntimeError, OSError, sp.TimeoutExpired) as exc:
+            raise RuntimeError(f"GPIO42 检查未确认，未启动采集 · {exc}") from exc
+        lines=[s.strip() for s in reply.splitlines() if s.strip()]
+        if lines==["IMU UART READY","UART_GUARD_DONE"]:
+            self.uart2="ready"
+            self.log("IMU · GPIO42 已是输入，未切换 UART2。")
+        elif lines==["IMU UART RELEASED","UART_GUARD_DONE"]:
+            self.uart2="released"
+            self.log("IMU · 已临时释放 UART2 调试引脚，GPIO42/43 已读回为输入。停止后保持释放，重启后重新检查。")
+        else:
+            reason=next((x.removeprefix("IMU ERROR ") for x in lines if x.startswith("IMU ERROR ")),
+                        "未确认 GPIO42 状态或 IMU 锁清理 · "+reply[-200:])
+            raise RuntimeError("IMU · "+reason+"，未启动采集")
 
     def forward(self, remote):
         port=adb("-s",self.serial,"forward","tcp:0",f"tcp:{remote}")
@@ -735,10 +796,17 @@ class Session:
         deadline=time.monotonic()+45
         while time.monotonic()<deadline and not self.stop.wait(1):
             try:
-                if self.serial not in devices():
-                    continue
-                identity=self.shell("awk '/Serial/{print $NF}' /proc/cpuinfo; cat /proc/sys/kernel/random/boot_id")
+                online=set(devices())
+                if self.serial in online:
+                    identity=self.shell("awk '/Serial/{print $NF}' /proc/cpuinfo; cat /proc/sys/kernel/random/boot_id")
             except (RuntimeError,sp.TimeoutExpired):
+                continue
+            if self.serial not in online:
+                # Never transfer the old session's PID, cleanup or retry to a new board.
+                replacement=online-self.initial_devices
+                if replacement:
+                    raise RuntimeError(f"原板 {self.serial} 已离线，发现新设备 {', '.join(sorted(replacement))}，"
+                                       "已结束原板重连等待。请核对板号后重新部署。")
                 continue
             serial,boot=identity.split()
             if serial!=self.serial:
@@ -772,19 +840,24 @@ class Session:
 
     def cleanup(self):
         try:
-            if self.proc and "TRI_STOPPED" not in self.lines and self.link_lost:
-                self.recover_link()
+            try:
+                if self.proc and "TRI_STOPPED" not in self.lines and self.link_lost:
+                    self.recover_link()
+                if self.deployment.path:
+                    if not self.remote:
+                        raise RuntimeError("开发板已重启，不删除其他启动周期的目录")
+                    if self.proc and "TRI_STOPPED" not in self.lines and not self.link_lost:
+                        raise RuntimeError("未确认 TRI_STOPPED，保留本轮目录 "+self.remote)
+                    if not self.deployment.ticket:
+                        raise RuntimeError("未能建立本机部署记录，未上传程序")
+                    self.deployment.remove(self.deployment.ticket)
+            finally:
+                self.release_forwards()
+        except Exception as exc:
+            self.deployment.unconfirmed(str(exc))
+            raise
         finally:
-            self.release_forwards()
-        if self.remote:
-            if self.proc and "TRI_STOPPED" not in self.lines and not self.link_lost:
-                raise RuntimeError("未确认 TRI_STOPPED，保留本轮目录 "+self.remote)
-            # Never remove a lock, another deployment or files from a different boot.
-            self.shell(f'test "$(cat /proc/sys/kernel/random/boot_id)" = "{self.boot_id}" && '
-                       f'test ! -L {self.remote} && test ! -e /run/tri_middleware.lock && '
-                       f'test ! -e /run/rv1103_rgb_tof_v1_3.lock && test ! -e /run/rv1103_imu_workstation.lock && '
-                       + ('pidof rkipc >/dev/null && ' if self.had_camera else '')+
-                       f'rm -rf {self.remote}')
+            self.deployment.close()
 
     def run(self):
         try:
@@ -844,7 +917,8 @@ class Session:
                     status="PASS" if passed else "FAIL"
             if self.stream.video:
                 self.stream.video.clear()
-            self.result=dict(status=status,serial=self.serial,settings=vars(self.cfg),
+            self.result=dict(status=status,serial=self.serial,settings=vars(self.cfg),uart2=self.uart2,
+                             deployment_cleanup=self.deployment.report,
                              config=getattr(self,"config",{}),readback=self.readback,error=self.error,**stats)
             (self.directory/"result.json").write_text(json.dumps(self.result,ensure_ascii=False,indent=2),encoding="utf8")
             self.log(f"{status} · {self.error or self.directory}")

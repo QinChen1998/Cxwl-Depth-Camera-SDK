@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 from theme import COLORS
 from tools.iic_h265_preview.imu import Sample
-from . import DIAG, FRAME, PREVIEW, PRESETS, Session, Settings, TEST_SECONDS, devices, rate
+from . import DIAG, FRAME, PREVIEW, PRESETS, Session, Settings, TEST_SECONDS, adb_states, rate
 from .status import StatusStrip
 
 TRI = "V1.3.3 · ADB"
@@ -69,7 +69,12 @@ class TriPanel:
         self.enabled = self.closing = False
         self.legacy = None
         self.selection = True
-        self.events = queue.SimpleQueue()
+        self.scan_timer = None
+        self.scan_cancel = None
+        self.checking = False
+        self.picked = ""
+        self.last_devices = None
+        self.device_notice = ""
         self.output = Path.home() / "Documents" / "RV1103" / "V1.3.3"
         self.serial = tk.StringVar()
         self.mode = tk.StringVar(value=MODES[0])
@@ -83,6 +88,7 @@ class TriPanel:
         self.iq = tk.StringVar(value=IQ[0])
         self.bar = ttk.Frame(app.connection, style="Card.TFrame")
         self.device = ttk.Combobox(self.bar, width=19, textvariable=self.serial, state="readonly")
+        self.device.bind("<<ComboboxSelected>>", self.pick_device)
         self.refresh = ttk.Button(self.bar, text="刷新设备", command=self.scan)
         self.options = ttk.Frame(app.connection, style="Card.TFrame")
         self.format = ttk.Combobox(self.bar,width=18,values=VIDEO,textvariable=self.video,state="readonly")
@@ -114,36 +120,123 @@ class TriPanel:
             w.bind("<<ComboboxSelected>>", self.from_sidebar, add="+")
         self.scanning = False
 
-    def scan(self):
-        if self.scanning or self.job:
-            return
-        self.scanning = True
-        self.refresh.configure(state="disabled")
-        def fetch():
-            try:
-                self.events.put((devices(), ""))
-            except Exception as exc:
-                self.events.put(([], str(exc)))
-        threading.Thread(target=fetch,daemon=True).start()
-        self.app.root.after(70,self.scanned)
+    def cancel_scan(self):
+        # A detached worker can only write its private queue, never a later scan.
+        if self.scan_cancel is not None:
+            self.scan_cancel.set()
+            self.scan_cancel=None
+        if self.scan_timer is not None:
+            self.app.root.after_cancel(self.scan_timer)
+        self.scan_timer=None
+        self.scanning=self.checking=False
 
-    def scanned(self):
+    def watch(self,delay=2000):
+        if self.enabled and not self.closing and not self.job and self.scan_timer is None:
+            self.scan_timer=self.app.root.after(delay,self._idle_scan)
+
+    def _idle_scan(self):
+        self.scan_timer=None
+        self.scan(False)
+
+    def scan(self,manual=True,request=None):
+        if not self.enabled or self.closing or self.job or self.checking:
+            return
+        self.cancel_scan()
+        self.scanning=True
+        self.checking=request is not None
+        if self.checking:
+            self.app.notice.set("正在重新识别 ADB 设备，等待 USB 就绪…")
+            self.buttons()
+        self.refresh.configure(state="disabled")
+        results=queue.SimpleQueue()
+        cancelled=self.scan_cancel=threading.Event()
+        def fetch():
+            deadline=time.monotonic()+6
+            while not cancelled.is_set():
+                try:
+                    states=adb_states(timeout=4)
+                    error=""
+                except Exception as exc:
+                    states,error={},f"ADB 设备列表读取失败 · {exc}"
+                # USB enumeration and a freshly started ADB server can take a moment.
+                if (request is None or any(s!="offline" for s in states.values())
+                        or time.monotonic()>=deadline or "未找到系统 ADB" in error):
+                    results.put((states,error))
+                    return
+                cancelled.wait(.5)
+        threading.Thread(target=fetch,daemon=True).start()
+        self.scan_timer=self.app.root.after(70,self.scanned,results,manual,request)
+
+    def pick_device(self,event=None):
+        serial=self.serial.get()
+        if event is not None:
+            self.picked=serial
+        if self.previous and serial and self.previous.serial!=serial:
+            self.previous=None
+            self.idle()
+        if serial and self.app.notice.get()==self.device_notice:
+            self.app.notice.set(self.profile_hint(self.selected_settings()))
+            self.device_notice=""
+
+    def scanned(self,results,manual,request):
+        self.scan_timer=None
         try:
-            available, error = self.events.get_nowait()
+            states,error=results.get_nowait()
         except queue.Empty:
-            self.app.root.after(70,self.scanned)
+            self.scan_timer=self.app.root.after(70,self.scanned,results,manual,request)
             return
-        self.scanning=False
-        if not self.enabled or self.job:
+        self.scan_cancel=None
+        self.scanning=self.checking=False
+        a=self.app
+        if not self.enabled or self.job or self.closing:
             return
-        self.device.configure(values=available)
-        if self.serial.get() not in available:
-            self.serial.set(available[0] if len(available)==1 else "")
         self.refresh.configure(state="normal")
-        if not self.serial.get():
-            self.app.notice.set(error or ("请选择 ADB 序列号" if available else "未找到在线 ADB 设备，请接入 USB 后刷新"))
-        else:
-            self.app.notice.set("")
+        if request is not None:
+            self.buttons()
+        if a.busy:
+            self.watch()
+            return
+        snapshot=(states,error)
+        if not manual and snapshot==self.last_devices:
+            self.watch()
+            return
+        self.last_devices=snapshot
+        available=[s for s,state in states.items() if state=="device"]
+        old=self.serial.get()
+        explicit=self.picked
+        if self.picked not in available:
+            self.picked=""
+        target=available[0] if len(available)==1 else self.picked
+        self.device.configure(values=available)
+        self.serial.set(target)
+        if old!=target:
+            if old and old not in available and not error:
+                a.log_message(f"ADB · {old} 已从在线列表移除")
+            if target:
+                self.pick_device()
+                a.log_message(f"ADB · 已选中在线设备 {target}","accent")
+        if not target:
+            labels={"offline":"离线（offline）","unauthorized":"未授权（unauthorized）","duplicate":"板号重复"}
+            details="，".join(f"{s} {labels.get(state,state)}" for s,state in states.items())
+            hint=error or ("多台 ADB 设备在线，请选择板号" if available else
+                           f"ADB · {details}" if details else "未发现 ADB 设备，请检查 USB 数据线和板端启动状态")
+            self.device_notice=hint
+            a.notice.set(hint)
+            a.log_message(hint,"danger" if request is not None or error else "accent")
+        elif request is not None:
+            cfg,timed=request
+            if explicit and target!=explicit:
+                self.device_notice=f"原选设备 {explicit} 已离线，已选中 {target}。请核对后再次点击。"
+                a.notice.set(self.device_notice)
+                a.log_message(self.device_notice,"danger")
+            else:
+                a.notice.set(self.profile_hint(cfg))
+                if cfg.iq!=2 or messagebox.askyesno("写入相机 IQ",f"设备 {target}。请对准均匀明亮的白墙并固定设备。确认通过检查后写入持久 IQ？",parent=a.root):
+                    self.launch(cfg,timed=timed)
+                    return
+        elif manual and old==target:
+            a.log_message(f"ADB · {target} 在线")
+        self.watch()
 
     def arrange(self, width):
         side = "bottom" if width<1490 else "left"
@@ -168,6 +261,9 @@ class TriPanel:
             return
         a=self.app
         self.enabled=enabled
+        self.cancel_scan()
+        self.last_devices=None
+        self.picked=""
         self.previous=None
         a.notice_label.pack_forget()
         if enabled:
@@ -185,7 +281,7 @@ class TriPanel:
             a.bus_label.grid_remove()
             self.extra.grid(row=7,columnspan=2,sticky="ew",pady=5)
             self.sync_fields()
-            self.scan()
+            self.scan(False)
         else:
             self.strip.pack_forget()
             self.signal_tab(True)
@@ -298,14 +394,15 @@ class TriPanel:
         a=self.app
         job=self.job
         busy=job is not None
+        locked=busy or self.checking
         testing=busy and job.stream.test is not None and not job.stream.test.result
-        lock=busy and (testing or not job.validated or job.stop.is_set() or job.stream.ended)
+        lock=self.checking or (busy and (testing or not job.validated or job.stop.is_set() or job.stream.ended))
         for key,w in a.module_checks.items():
-            w.configure(state="disabled" if busy or key!="imu" else "normal")
+            w.configure(state="disabled" if locked or key!="imu" else "normal")
         for w in (a.select_all,a.imu.example,self.refresh,self.camera):
-            w.configure(state="disabled" if busy or (w==self.refresh and self.scanning) else "normal")
+            w.configure(state="disabled" if locked or (w==self.refresh and self.scanning) else "normal")
         for w in (a.mode_widget,self.device,self.startup):
-            w.configure(state="disabled" if busy else "readonly")
+            w.configure(state="disabled" if locked else "readonly")
         self.format.configure(state="disabled" if lock or self.mode.get()==MODES[1] else "readonly")
         self.photons.configure(state="disabled" if lock else "normal")
         for w in (self.dimensions,self.level,self.hz,self.policy,*a.parameter_widgets[:2]):
@@ -313,7 +410,7 @@ class TriPanel:
         for w in (*a.parameter_widgets[2:],a.capture_btn,a.cancel_btn,a.build_btn):
             w.configure(state="disabled")
         self.deploy.configure(text="切换配置" if busy else "一键部署并预览",state="disabled" if lock else "normal")
-        self.end.configure(state="normal" if busy and not job.stop.is_set() else "disabled")
+        self.end.configure(state="normal" if self.checking or (busy and not job.stop.is_set()) else "disabled")
         self.test.configure(text="测试中" if testing else "频率测试",state="disabled" if lock else "normal")
         a.apply_btn.configure(text="切换配置" if busy else "一键部署并预览",state="disabled" if lock else "normal")
         a.rate_check_btn.pack_forget()
@@ -329,9 +426,7 @@ class TriPanel:
 
     def start(self,timed=False):
         a=self.app
-        if not self.serial.get():
-            a.notice.set("请刷新并选择已连接的 ADB 设备")
-            self.scan()
+        if self.checking or self.closing:
             return
         cfg=self.selected_settings()
         if self.job:
@@ -341,11 +436,11 @@ class TriPanel:
             self.pending=cfg
             self.stop(restart=True)
             return
-        if cfg.iq==2 and not messagebox.askyesno("写入相机 IQ","请对准均匀明亮的白墙并固定设备。确认通过检查后写入持久 IQ？",parent=a.root):
-            return
-        self.launch(cfg,timed=timed)
+        # A manual start must use a fresh USB snapshot, even during an idle scan.
+        self.scan(request=(cfg,timed))
 
     def launch(self,cfg,retry=False,timed=False):
+        self.cancel_scan()
         self.retry=retry
         self.shown_test=None
         a=self.app
@@ -384,6 +479,13 @@ class TriPanel:
     def stop(self,restart=False):
         if not restart:
             self.pending=None
+        if not self.job:
+            if self.checking:
+                self.cancel_scan()
+                self.app.notice.set("已取消 ADB 设备识别，未部署。")
+                self.buttons()
+                self.watch()
+            return
         self.job.stop.set()
         self.app.phase.set("●  停止中")
         self.app.notice.set("正在等待本轮退出和资源恢复…")
@@ -477,12 +579,22 @@ class TriPanel:
         job=self.job
         stream=job.stream
         now=time.perf_counter_ns()
+        # Drain the final log lines before switching to the next session.
+        finished=job.finished.is_set()
         while not self.messages.empty():
             line=self.messages.get()
-            a.log_message(line)
+            if line.startswith("板端部署 · "):
+                # Show this once, after the frame statistics in finish().
+                continue
+            if line.startswith("上轮残留 · "):
+                a.log_message(line,"success" if "已回读确认目录不存在" in line else "danger")
+            else:
+                a.log_message(line)
+            if line.startswith("IMU · ") and self.phase is None and not job.stop.is_set():
+                a.state.set(line)
             if line.startswith("IQ_") or line=="标定未生效，沿用原 IQ":
                 a.notice.set(job.iq or line)
-        if job.finished.is_set():
+        if finished:
             self.finish()
             return
         if now-self.last_status>250_000_000:
@@ -588,6 +700,10 @@ class TriPanel:
                 steady=result["steady"]
                 if steady.get("n"):
                     a.log_message(f"稳态放行 {steady['delivered']}/{steady['n']} · 最大跨度 {steady['peak_ms']} ms · 最大上界 {steady['bound_ms']} ms",tone)
+        cleanup=result.get("deployment_cleanup",{}) if result else job.deployment.report
+        if cleanup.get("detail"):
+            color="success" if cleanup["status"]=="verified_absent" else "danger"
+            a.log_message(f"板端部署 · {cleanup['detail']} · {cleanup['path']}",color)
         self.buttons()
         pending,self.pending=self.pending,None
         if self.closing:
@@ -598,3 +714,5 @@ class TriPanel:
               job.cfg.iq==0 and self.serial.get()==job.serial):
             a.log_message("断线轮次已结束，按原配置重新部署一次。两轮统计分开记录。")
             self.launch(job.cfg,retry=True,timed=job.test_only)
+        else:
+            self.watch(100)

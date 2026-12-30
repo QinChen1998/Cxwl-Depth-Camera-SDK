@@ -29,6 +29,7 @@ from tools.iic_h265_preview import ssh_credentials
 from tools.iic_h265_preview.transport import VISION
 from tools.iic_h265_preview import parallel_rate
 from tri133.panel import TriPanel, TRI
+from photon_preview import PhotonTool
 
 
 IIC_PREVIEW = "IIC 双路预览（旧板）"
@@ -582,8 +583,10 @@ class App:
         ttk.Label(installation_page, text="加载会恢复旋转、镜像与缩放平移参数。\n保存/加载前请启动两路采集，以核对模块和分辨率。\n安装方向与时间配对独立；不补偿时间延迟。", wraplength=270).pack(anchor="w", pady=12)
         alignment_page = ttk.Frame(sidebar, padding=12)
         sidebar.add(alignment_page, text="实时对齐")
+        self.photon = PhotonTool(self,alignment_page)
         ttk.Checkbutton(alignment_page, text="叠加 ToF 深度边缘", variable=self.alignment_enabled,
                         command=self.draw_rgb).pack(anchor="w", pady=8)
+        ttk.Label(alignment_page,textvariable=self.alignment_status,wraplength=275).pack(anchor="w",pady=(0,4))
         for key, label, step in (("scale_x", "横向缩放", .01), ("scale_y", "纵向缩放", .01),
                                  ("offset_x", "水平平移 / RGB宽度 %", .1),
                                  ("offset_y", "垂直平移 / RGB高度 %", .1),
@@ -601,8 +604,7 @@ class App:
         ttk.Button(alignment_page, text="重置对齐", command=self.reset_alignment).pack(fill="x", pady=(12,4))
         ttk.Button(alignment_page, text="保存安装与对齐 JSON", command=lambda:self.alignment_file(False)).pack(fill="x", pady=4)
         ttk.Button(alignment_page, text="加载安装与对齐 JSON", command=lambda:self.alignment_file(True)).pack(fill="x", pady=4)
-        ttk.Label(alignment_page, textvariable=self.alignment_status, wraplength=270).pack(anchor="w", pady=10)
-        ttk.Label(alignment_page, text="绿色线为有效区域之间的深度突变。\nShift＋左键拖动平移叠加层。\n先统一两侧旋转方向，再调整缩放和平移。\n这是固定距离的二维手动对齐，不是跨距离标定。", wraplength=270).pack(anchor="w")
+        ttk.Label(alignment_page, text="青框为估算重叠范围，黄色为光强轮廓，绿色为深度突变。\nShift＋左键拖动平移叠加层。\n请先统一旋转与镜像。二维对齐仅适用于相近距离。", wraplength=270).pack(anchor="w",pady=6)
         control = ttk.LabelFrame(control_page, text="测量参数（写入并读回）", padding=10)
         control.pack(fill="x")
         self.vars = {}
@@ -1086,7 +1088,8 @@ class App:
         if self.rgb_last and self.rgb_last.get("independent_rtsp"):
             self.alignment_status.set("RTSP 独立预览：时钟未校准，不进行 ToF 时间配对")
             return
-        if not self.alignment_enabled.get():
+        photon = self.photon.show.get() and self.connection_mode.get()==TRI
+        if not self.alignment_enabled.get() and not photon:
             self.alignment_status.set("对齐未启用")
             return
         try:
@@ -1098,29 +1101,39 @@ class App:
             if self.alignment_context and self.current_alignment_context() != self.alignment_context:
                 raise ValueError("方向、分辨率或模块已变化：请重置或加载匹配参数")
             if self.connection_mode.get() == TRI:
-                if self.rgb_last["kind"] != "FRAME":
+                if self.rgb_last["kind"] != "FRAME" or self.last.get("kind")!="FRAME":
                     raise ValueError("非同步预览，时间配对已关闭")
+                if self.last["meta"]["rgb"]!=self.rgb_last["monotonic_ns"]:
+                    raise ValueError("RGB 与 ToF 帧不匹配，叠加已隐藏")
                 frame = self.last
             else:
                 frame = nearest_frame(self.tof_pairs, self.rgb_last["monotonic_ns"])
             if not frame:
                 raise ValueError("配对时间差超过 200 ms / 等待配对，叠加已隐藏")
-            segments = edges(frame, int(self.tof_rotation.get().rstrip("°")),
-                             self.tof_mirror_horizontal.get(), parameters["edge_mm"])
+            degrees = int(self.tof_rotation.get().rstrip("°"))
+            mirror = self.tof_mirror_horizontal.get()
             opacity = parameters["opacity"]
             stipple = "" if opacity >= .875 else "gray75" if opacity >= .625 else "gray50" if opacity >= .375 else "gray25"
-            if opacity > 0:
+            if opacity <= 0:
+                raise ValueError("透明度为 0，叠加已隐藏")
+            status = []
+            if photon:
+                status.append(self.photon.draw(frame,size,parameters,degrees,mirror,stipple))
+            if self.alignment_enabled.get():
+                segments = edges(frame,degrees,mirror,parameters["edge_mm"])
                 for segment in segments:
                     self.rgb_canvas.create_line(*project(segment,size,parameters), fill="#31ff9b",
                                                 width=2, stipple=stipple, tags="alignment")
+                status.append(f"深度边缘 {len(segments)} 段")
             delta = (frame["monotonic_ns"]-self.rgb_last["monotonic_ns"])/1e6
-            self.alignment_status.set("实时手动对齐 · Δt=%+.1f ms · %d 段边缘%s" % (
-                delta, len(segments), " · 无有效深度边缘" if not segments else ""))
+            self.alignment_status.set(f"Δt={delta:+.1f} ms · "+" · ".join(status))
         except (ValueError, KeyError, TypeError) as error:
             self.alignment_status.set(str(error))
 
     def reset_alignment(self):
         self.alignment_context = None
+        self.photon.show.set(False)
+        self.photon.message.set("已重置，请保持目标静止后估算。")
         for key,value in ALIGN_DEFAULTS.items():
             self.alignment_vars[key].set(str(value))
         self.draw_rgb()
@@ -1141,7 +1154,10 @@ class App:
                 self.installation_name.set(name)
                 for key,value in parameters.items():
                     self.alignment_vars[key].set(str(value))
-                self.alignment_enabled.set(True)
+                photon = data.get("photon_overlay") is True and self.connection_mode.get()==TRI
+                self.photon.show.set(photon)
+                self.alignment_enabled.set(not photon or data.get("depth_overlay") is True)
+                self.photon.message.set("已加载安装与对齐配置。")
             else:
                 parameters = validate_alignment({k:v.get() for k,v in self.alignment_vars.items()})
                 if self.alignment_context and self.alignment_context != context:
@@ -1150,7 +1166,10 @@ class App:
                 if not name or len(name)>80:
                     raise ValueError("安装配置名称须为 1..80 字符")
                 Path(path).write_text(json.dumps(dict(schema=2, name=name, context=context, parameters=parameters,
-                    method="manual 2D; nearest timestamp <=200ms; not extrinsic calibration"),
+                    photon_overlay=self.photon.show.get() and self.connection_mode.get()==TRI,
+                    depth_overlay=self.alignment_enabled.get(),
+                    method="display-space 2D; TRI1 FRAME only" if self.connection_mode.get()==TRI
+                           else "manual 2D; nearest timestamp <=200ms; not extrinsic calibration"),
                     ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
             self.alignment_context = context
             self.rotate_tof()
@@ -1167,7 +1186,7 @@ class App:
         self.reset_alignment()
         self.rotate_tof()
         self.reset_rgb_view()
-        self.log_message("已应用安装预设并重置空间对齐；时间配对门限仍为 200 ms")
+        self.log_message("已应用安装预设并重置空间对齐，时间配对策略不变")
 
     def reset_rgb_view(self):
         self.rgb_canvas.xview_moveto(0)
@@ -1176,7 +1195,8 @@ class App:
 
     def rgb_drag_start(self, event):
         self.alignment_drag = None
-        if getattr(event, "state", 0) & 1 and self.alignment_enabled.get() and self.rgb_last:
+        overlay = self.alignment_enabled.get() or (self.connection_mode.get()==TRI and self.photon.show.get())
+        if getattr(event, "state", 0) & 1 and overlay and self.rgb_last:
             self.alignment_drag = (self.rgb_canvas.canvasx(event.x), self.rgb_canvas.canvasy(event.y))
             return
         if self.rgb_zoom.get() != "适应窗口" and self.rgb_last:
@@ -2483,6 +2503,8 @@ class App:
             self.tri.closing = True
             self.tri.stop()
             return
+        if self.tri.enabled:
+            self.tri.cancel_scan()
         self.ssh_closing.set()
         self.parallel_cancel.set()
         if self.ssh_action:
